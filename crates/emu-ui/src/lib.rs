@@ -22,6 +22,10 @@ pub struct OverlayStats {
     pub input_events_sent: u64,
     pub input_sink_label: String,
     pub content_rect: Option<[f32; 4]>,
+    pub audio_enabled: bool,
+    pub audio_muted: bool,
+    pub audio_volume_pct: u32,
+    pub audio_underruns: u64,
 }
 
 impl Default for OverlayStats {
@@ -47,6 +51,10 @@ impl Default for OverlayStats {
             input_events_sent: 0,
             input_sink_label: "local".to_owned(),
             content_rect: None,
+            audio_enabled: false,
+            audio_muted: false,
+            audio_volume_pct: 100,
+            audio_underruns: 0,
         }
     }
 }
@@ -55,6 +63,8 @@ impl Default for OverlayStats {
 pub struct ControlActions {
     pub toggle_overlay: bool,
     pub toggle_game_mode: bool,
+    pub toggle_mute: bool,
+    pub new_volume_pct: Option<u32>,
     pub request_quit: bool,
     pub new_target_fps: Option<u32>,
 }
@@ -113,7 +123,7 @@ pub fn draw_perf_overlay(ctx: &Context, stats: &OverlayStats) {
                         .color(Color32::from_rgb(155, 170, 190)),
                 );
                 ui.label(
-                    RichText::new("F1: overlay  F2: mode  F4: panel  Esc: quit")
+                    RichText::new("F1: overlay  F2: mode  F4: panel  F5: mute  Esc: quit")
                         .size(10.0_f32)
                         .color(Color32::from_rgb(125, 140, 160)),
                 );
@@ -194,6 +204,28 @@ pub fn draw_control_sidebar(ctx: &Context, stats: &OverlayStats) -> ControlActio
             };
             if ui.button(mode_label).clicked() {
                 actions.toggle_game_mode = true;
+            }
+
+            if stats.audio_enabled {
+                ui.add_space(8.0_f32);
+                ui.separator();
+                ui.label(RichText::new("Audio").strong().size(12.0_f32));
+                let mute_label = if stats.audio_muted {
+                    "Unmute (F5)"
+                } else {
+                    "Mute (F5)"
+                };
+                if ui.button(mute_label).clicked() {
+                    actions.toggle_mute = true;
+                }
+                let mut vol = stats.audio_volume_pct;
+                if ui
+                    .add(egui::Slider::new(&mut vol, 0..=200).suffix("%"))
+                    .changed()
+                {
+                    actions.new_volume_pct = Some(vol);
+                }
+                ui.monospace(format!("Underruns: {}", stats.audio_underruns));
             }
 
             ui.add_space(12.0_f32);

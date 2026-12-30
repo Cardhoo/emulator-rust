@@ -93,6 +93,9 @@ flowchart LR
 - Compact 16-byte `EAU1` TCP PCM stream decoder (`i16` / `f32`) matching `EFR1` (video) and `EIN1` (input).
 - Cross-platform host output via `cpal` supporting `F32`, `I16`, and `U16` device formats.
 
+### 2.10 Unified Session Runner (Milestone 7)
+- `emu-app session` coordinates `InstanceController` (`emu-vmm`), video ingestion (`EFR1` / synthetic / ADB fallback), live `KeymapEngine` + `TcpVirtioInputSink` (`EIN1`), host audio output (`EAU1` + `AudioControl` mute/volume in the sidebar via `F5`), and coordinated shutdown on window close.
+
 ## 3. Workspace Layout
 
 ```text

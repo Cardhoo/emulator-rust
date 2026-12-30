@@ -7,8 +7,8 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand, ValueEnum};
 use emu_adb::AdbClient;
 use emu_audio::{
-    list_output_devices, spawn_test_tone_source, AudioControl, AudioOutput, AudioRingBuffer,
-    PcmFormat,
+    list_output_devices, spawn_tcp_audio_source, spawn_test_tone_source, AudioControl, AudioOutput,
+    AudioRingBuffer, PcmFormat,
 };
 use emu_core::{
     apply_process_affinity, parse_core_list, process_rss_mb, HypervisorBackendKind, InstanceConfig,
@@ -126,6 +126,63 @@ enum Command {
         /// Optional EIN1 TCP virtio-input endpoint to forward touch events to
         #[arg(long)]
         input_addr: Option<String>,
+
+        /// Optional EAU1 TCP audio endpoint to play PCM audio from
+        #[arg(long)]
+        audio_addr: Option<String>,
+
+        /// Initial audio volume percentage (0..=200)
+        #[arg(long, default_value_t = 100)]
+        volume: u32,
+
+        #[arg(long)]
+        max_frames: Option<u64>,
+    },
+
+    /// Start a unified emulator session (VM + EFR1 video + EIN1 input + EAU1 audio + UI)
+    Session {
+        /// Path to the TOML instance configuration
+        path: PathBuf,
+
+        /// Optional TOML keymapping profile
+        #[arg(long)]
+        keymap: Option<PathBuf>,
+
+        /// Optional EFR1 raw TCP framebuffer endpoint (defaults to synthetic when --no-vm)
+        #[arg(long)]
+        frame_addr: Option<String>,
+
+        /// Optional EIN1 TCP virtio-input endpoint
+        #[arg(long)]
+        input_addr: Option<String>,
+
+        /// Optional EAU1 TCP audio endpoint
+        #[arg(long)]
+        audio_addr: Option<String>,
+
+        /// Skip launching the guest VM process (useful for testing host subsystems)
+        #[arg(long)]
+        no_vm: bool,
+
+        /// Disable host audio output initialization
+        #[arg(long)]
+        no_audio: bool,
+
+        /// Initial audio volume percentage (0..=200)
+        #[arg(long, default_value_t = 100)]
+        volume: u32,
+
+        /// Show the right-hand control sidebar on startup (toggleable via F4)
+        #[arg(long)]
+        sidebar: bool,
+
+        /// Optional comma-separated logical CPU cores to pin
+        #[arg(long)]
+        pin_cores: Option<String>,
+
+        /// Boost render thread priority above normal
+        #[arg(long)]
+        high_priority: bool,
 
         #[arg(long)]
         max_frames: Option<u64>,
@@ -289,6 +346,8 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             high_priority,
             keymap,
             input_addr,
+            audio_addr,
+            volume,
             max_frames,
         } => {
             let parsed_cores = match pin_cores {
@@ -305,6 +364,9 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let target_fps = Arc::new(AtomicU32::new(fps.clamp(1, 240)));
             let ring = FrameRingBuffer::new(3);
             let stop = Arc::new(AtomicBool::new(false));
+            let (audio_control, audio_ring, _audio_out, audio_worker) =
+                start_audio_pipeline(audio_addr, volume, false, Arc::clone(&stop));
+
             let (source_label, worker) = match source {
                 PreviewSourceArg::Synthetic => (
                     "synthetic".to_owned(),
@@ -340,11 +402,160 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 high_priority,
                 keymap_engine,
                 input_tcp_addr: input_addr,
+                audio_control,
+                audio_ring,
             };
 
             let res = run_preview_window(preview_cfg, ring, Arc::clone(&stop));
             stop.store(true, Ordering::Relaxed);
             let _ = worker.join();
+            if let Some(aw) = audio_worker {
+                let _ = aw.join();
+            }
+            res?;
+        }
+        Command::Session {
+            path,
+            keymap,
+            frame_addr,
+            input_addr,
+            audio_addr,
+            no_vm,
+            no_audio,
+            volume,
+            sidebar,
+            pin_cores,
+            high_priority,
+            max_frames,
+        } => {
+            let cfg = InstanceConfig::from_toml_file(&path)?;
+            let parsed_cores = match pin_cores {
+                Some(spec) => {
+                    let cores = parse_core_list(&spec)?;
+                    let mask = apply_process_affinity(&cores)?;
+                    info!(cores = ?cores, mask = format!("0x{mask:X}"), "session CPU affinity applied");
+                    Some(cores)
+                }
+                None => None,
+            };
+            let keymap_engine = match keymap {
+                Some(kp) => {
+                    let profile = KeymapProfile::from_toml_file(&kp)?;
+                    Some(KeymapEngine::new(profile)?)
+                }
+                None => None,
+            };
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let vm_thread = if no_vm {
+                None
+            } else {
+                if cfg.hypervisor.backend != HypervisorBackendKind::Qemu {
+                    return Err(
+                        "native WHPX backend is not implemented yet; set hypervisor.backend = \"qemu\""
+                            .into(),
+                    );
+                }
+                let vm_cfg = cfg.clone();
+                let vm_stop = Arc::clone(&stop);
+                Some(std::thread::Builder::new()
+                    .name("emu-session-vm".to_owned())
+                    .spawn(move || {
+                        let rt = match tokio::runtime::Builder::new_multi_thread()
+                            .worker_threads(2)
+                            .enable_all()
+                            .build()
+                        {
+                            Ok(r) => r,
+                            Err(err) => {
+                                error!("failed to build VM runtime: {err}");
+                                return;
+                            }
+                        };
+                        rt.block_on(async move {
+                            let mut controller = match InstanceController::new(vm_cfg, QemuBackend::new()) {
+                                Ok(c) => c,
+                                Err(err) => {
+                                    error!("invalid VM controller config: {err}");
+                                    return;
+                                }
+                            };
+                            if let Err(err) = controller.start().await {
+                                error!("failed to launch VM guest: {err}");
+                                return;
+                            }
+                            info!(
+                                backend = controller.backend_name(),
+                                pid = ?controller.pid(),
+                                "session VM started"
+                            );
+                            while !vm_stop.load(Ordering::Relaxed) {
+                                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                            }
+                            let _ = controller.stop().await;
+                            info!("session VM stopped");
+                        });
+                    })?)
+            };
+
+            let target_fps = Arc::new(AtomicU32::new(cfg.max_fps.clamp(1, 240)));
+            let ring = FrameRingBuffer::new(3);
+            let (source_label, video_worker) = match frame_addr {
+                Some(addr) => (
+                    format!("tcp:{addr}"),
+                    spawn_raw_tcp_source(addr, ring.clone(), Arc::clone(&stop)),
+                ),
+                None if no_vm => (
+                    "synthetic".to_owned(),
+                    spawn_synthetic_source(
+                        cfg.width,
+                        cfg.height,
+                        Arc::clone(&target_fps),
+                        ring.clone(),
+                        Arc::clone(&stop),
+                    ),
+                ),
+                None => (
+                    format!("adb:127.0.0.1:{}", cfg.adb_port),
+                    spawn_adb_screencap_source(
+                        format!("127.0.0.1:{}", cfg.adb_port),
+                        10,
+                        ring.clone(),
+                        Arc::clone(&stop),
+                    ),
+                ),
+            };
+
+            let (audio_control, audio_ring, _audio_out, audio_worker) =
+                start_audio_pipeline(audio_addr, volume, no_audio, Arc::clone(&stop));
+
+            let preview_cfg = PreviewConfig {
+                title: format!("emulator-rust — {} [{source_label}]", cfg.name),
+                width: cfg.width,
+                height: cfg.height,
+                present_mode: PresentModePref::Mailbox,
+                show_overlay: true,
+                show_sidebar: sidebar,
+                source_label,
+                max_frames,
+                target_fps,
+                pin_cores: parsed_cores,
+                high_priority,
+                keymap_engine,
+                input_tcp_addr: input_addr,
+                audio_control,
+                audio_ring,
+            };
+
+            let res = run_preview_window(preview_cfg, ring, Arc::clone(&stop));
+            stop.store(true, Ordering::Relaxed);
+            let _ = video_worker.join();
+            if let Some(aw) = audio_worker {
+                let _ = aw.join();
+            }
+            if let Some(vw) = vm_thread {
+                let _ = vw.join();
+            }
             res?;
         }
         Command::AdbShell { addr, command } => run_async(async move {
@@ -474,4 +685,39 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+type AudioPipeline = (
+    Option<AudioControl>,
+    Option<AudioRingBuffer>,
+    Option<AudioOutput>,
+    Option<std::thread::JoinHandle<()>>,
+);
+
+fn start_audio_pipeline(
+    audio_addr: Option<String>,
+    volume: u32,
+    no_audio: bool,
+    stop: Arc<AtomicBool>,
+) -> AudioPipeline {
+    if no_audio {
+        return (None, None, None, None);
+    }
+    let Some(addr) = audio_addr else {
+        // Expose live mute/volume control state when running without a TCP audio source.
+        return (Some(AudioControl::new(volume, false)), None, None, None);
+    };
+
+    let format = PcmFormat::default();
+    let ring = AudioRingBuffer::for_latency_ms(format, 40);
+    let control = AudioControl::new(volume, false);
+    let output = match AudioOutput::open_default(ring.clone(), control.clone()) {
+        Ok(out) => Some(out),
+        Err(err) => {
+            tracing::warn!(error = %err, "audio output unavailable; continuing muted");
+            None
+        }
+    };
+    let worker = spawn_tcp_audio_source(addr, ring.clone(), stop);
+    (Some(control), Some(ring), output, Some(worker))
 }

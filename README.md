@@ -59,6 +59,10 @@ cargo run -p emu-app -- run instance.toml
 # Build optimized release binary
 cargo build --release -p emu-app
 
+# Start a unified session (VM + video + input + audio + sidebar)
+cargo run --release -p emu-app -- session configs/default-instance.toml --keymap configs/default-keymap.toml --sidebar
+# (add --no-vm to test host UI/input/audio without booting QEMU, or --frame-addr / --input-addr / --audio-addr)
+
 # Open the preview window with live keymapping, visual touch dots, sidebar, and optional EIN1 virtio-input stream
 cargo run --release -p emu-app -- preview --source synthetic --keymap configs/default-keymap.toml --sidebar --high-priority --pin-cores 0,1,2,3
 # (add --input-addr 127.0.0.1:5577 to stream VirtIO 1.2 input events over TCP)
@@ -104,6 +108,7 @@ Measured on Windows `x86_64` (8 logical CPUs, 16 GiB RAM, NVIDIA GeForce GTX 165
 - **Milestone 4 (Done):** Windows CPU affinity/pinning and thread priority controls (`emu-core::perf`), live host RSS reporting, collapsible `egui` control sidebar (`F4`, live target FPS presets & mode toggle), `WGPU_BACKEND` override, lean release profile (`panic = "abort"`, thin LTO, stripped), and measured release benchmarks.
 - **Milestone 5 (Done):** VirtIO 1.2 input wire codec, bounded event queue, and non-blocking `EIN1` TCP sink (`emu-virtio`); live `winit` keyboard/mouse bridge with letterboxed viewport normalization, `KeymapEngine` integration, and translucent multi-touch indicators inside `emu-gfx` / `emu-ui`.
 - **Milestone 6 (Done):** Low-latency PCM audio subsystem (`emu-audio`) with lock-free mute/volume controls, non-blocking `try_lock` ring buffer, `EAU1` TCP audio framing, `cpal` host output, and CLI commands (`audio-devices`, `audio-test`).
+- **Milestone 7 (Done):** Unified `session` runner tying together `InstanceController`, `EFR1` video, `EIN1` input, `EAU1` audio, live `F5` mute / `0..=200%` volume slider controls in the `egui` sidebar, and clean coordinated shutdown.
 
 ## Disclaimer
 

@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use emu_audio::{AudioControl, AudioRingBuffer};
 use emu_core::{
     apply_current_thread_affinity, boost_current_thread_priority, process_rss_mb,
 };
@@ -77,6 +78,8 @@ pub struct PreviewConfig {
     pub high_priority: bool,
     pub keymap_engine: Option<KeymapEngine>,
     pub input_tcp_addr: Option<String>,
+    pub audio_control: Option<AudioControl>,
+    pub audio_ring: Option<AudioRingBuffer>,
 }
 
 impl Default for PreviewConfig {
@@ -95,6 +98,8 @@ impl Default for PreviewConfig {
             high_priority: false,
             keymap_engine: None,
             input_tcp_addr: None,
+            audio_control: None,
+            audio_ring: None,
         }
     }
 }
@@ -117,6 +122,8 @@ struct PreviewApp {
     pinned_label: Option<String>,
     keymap: Option<KeymapEngine>,
     input_sink: ActiveInputSink,
+    audio_control: Option<AudioControl>,
+    audio_ring: Option<AudioRingBuffer>,
     last_cursor: (f32, f32),
     init_error: Option<GfxError>,
 }
@@ -238,6 +245,12 @@ impl ApplicationHandler for PreviewApp {
                                 self.show_sidebar = !self.show_sidebar;
                                 return;
                             }
+                            KeyCode::F5 => {
+                                if let Some(ctrl) = self.audio_control.as_ref() {
+                                    ctrl.toggle_muted();
+                                }
+                                return;
+                            }
                             KeyCode::F2 if self.keymap.is_none() => {
                                 self.fallback_game_mode = !self.fallback_game_mode;
                                 return;
@@ -343,6 +356,15 @@ impl ApplicationHandler for PreviewApp {
                     .as_ref()
                     .map(KeymapEngine::active_touches)
                     .unwrap_or_default();
+                let (audio_enabled, audio_muted, audio_volume_pct) = match self.audio_control.as_ref() {
+                    Some(ctrl) => (true, ctrl.is_muted(), ctrl.volume_pct()),
+                    None => (false, false, 100),
+                };
+                let audio_underruns = self
+                    .audio_ring
+                    .as_ref()
+                    .map(|r| r.stats().0)
+                    .unwrap_or(0);
 
                 let stats = OverlayStats {
                     fps: self.metrics.avg_fps(),
@@ -365,6 +387,10 @@ impl ApplicationHandler for PreviewApp {
                     input_events_sent: self.input_sink.sent_count(),
                     input_sink_label: self.input_sink.label().to_owned(),
                     content_rect: Some(content_rect),
+                    audio_enabled,
+                    audio_muted,
+                    audio_volume_pct,
+                    audio_underruns,
                 };
 
                 let raw_input = egui_state.take_egui_input(window.as_ref());
@@ -397,6 +423,16 @@ impl ApplicationHandler for PreviewApp {
                     }
                     if let Some(new_fps) = actions.new_target_fps {
                         self.config.target_fps.store(new_fps, Ordering::Relaxed);
+                    }
+                    if actions.toggle_mute {
+                        if let Some(ctrl) = self.audio_control.as_ref() {
+                            ctrl.toggle_muted();
+                        }
+                    }
+                    if let Some(vol) = actions.new_volume_pct {
+                        if let Some(ctrl) = self.audio_control.as_ref() {
+                            ctrl.set_volume_pct(vol);
+                        }
                     }
                     if actions.request_quit {
                         self.stop_flag.store(true, Ordering::Relaxed);
@@ -486,6 +522,8 @@ pub fn run_preview_window(
     };
 
     let keymap = config.keymap_engine.take();
+    let audio_control = config.audio_control.take();
+    let audio_ring = config.audio_ring.take();
     let show_overlay = config.show_overlay;
     let show_sidebar = config.show_sidebar;
 
@@ -510,6 +548,8 @@ pub fn run_preview_window(
         pinned_label,
         keymap,
         input_sink,
+        audio_control,
+        audio_ring,
         last_cursor: (0.5, 0.5),
         init_error: None,
     };
