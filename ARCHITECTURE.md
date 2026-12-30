@@ -1,0 +1,123 @@
+# Architecture Specification
+
+## 1. Overview & Motivation
+
+Desktop Android emulators often carry substantial overhead unrelated to running Android applications: embedded browser engines (Chromium/Qt WebEngine) inside the player shell, bundled voice/streaming/chat SDKs, background update/notification daemons, telemetry pipelines, and legacy emulated storage/bus controllers. These choices commonly inflate disk footprint to several hundred megabytes, increase idle host memory usage, and add startup latency and frame-time jitter.
+
+`emulator-rust` is a clean-room redesign focused exclusively on the essential host runtime required to run an Android `x86_64` guest efficiently:
+
+- Native Rust host runtime with minimal dependencies and no embedded browser engines.
+- Official OS hypervisor interfaces (WHPX on Windows) with no custom kernel-mode drivers.
+- Modular trait-based boundaries so individual subsystems (VMM backend, rendering, input, ADB, UI) can be tested independently and swapped cleanly.
+- Zero telemetry, zero ad integrations, and offline-first execution.
+
+## 2. Core System Layers
+
+```mermaid
+flowchart LR
+    subgraph Host["emu-app (Single Lightweight Host Process)"]
+        CFG["emu-core (Config, State, Metrics)"]
+        VMM["emu-vmm (VmBackend Trait & WHPX Probe)"]
+        ADB["emu-adb (Pure-Rust Async TCP Client)"]
+        GFX["emu-gfx (Planned M2: winit + wgpu)"]
+        INP["emu-input (Planned M3: Keymap Engine)"]
+        UI["emu-ui (Planned M4: egui Overlay)"]
+    end
+
+    subgraph Guest["User-Supplied AOSP x86_64 Guest"]
+        KERNEL["Linux Kernel"]
+        SF["SurfaceFlinger / Display"]
+        ADBD["adbd (:5555)"]
+        EV["/dev/input/event*"]
+    end
+
+    CFG --> VMM
+    VMM --- KERNEL
+    ADB <-->|"TCP 5555"| ADBD
+    INP -.->|"Lock-free channel"| VMM
+    VMM -.->|"virtio-input"| EV
+    SF -.->|"Framebuffer / virtio-gpu"| GFX
+    UI -.->|"Shared RenderPass"| GFX
+```
+
+### 2.1 Virtualization & Hypervisor Layer (`emu-vmm`)
+- Defines the `VmBackend` trait (`start`, `stop`, `is_running`, `backend_name`) to decouple instance lifecycle management from the underlying hypervisor implementation.
+- **Host Capability Probing:** Dynamically probes `WinHvPlatform.dll` (`WHvGetCapability` with `WHvCapabilityCodeHypervisorPresent`) on Windows so the binary starts cleanly even when Windows Hypervisor Platform is disabled or unavailable. Also reports logical CPU count and host physical memory.
+- **Milestone 1 Execution Backend:** `QemuBackend` manages an external `qemu-system-x86_64` process with user-supplied AOSP `x86_64` kernel/disk images, automatically selecting `-accel whpx` (when enabled and available) or falling back to `-accel tcg`, wiring `virtio-blk` / `virtio-net` user-mode networking with ADB port forwarding (`127.0.0.1:<adb_port> -> guest:5555`), and ensuring graceful shutdown.
+- **Future Native Backend:** A pure-Rust WHPX VMM using `windows-sys` / `windows` and `rust-vmm` (`virtio-queue`, `vm-memory`) can plug directly into `VmBackend` without changing upper layers.
+
+### 2.2 Core Configuration & Lifecycle (`emu-core`)
+- `InstanceConfig`: TOML-serializable schema covering instance identity, target ABI (`x86_64`), vCPU count, memory allocation, display geometry/DPI/FPS cap, ADB port, and hypervisor backend settings.
+- Strict validation (`validate()`) checks bounds (non-empty name, `cpus >= 1`, `memory_mb >= 512`, sensible resolution/DPI/FPS, non-zero ADB port, and file path sanity when provided).
+- `InstanceState` & `InstanceStateMachine`: explicit state transitions (`Stopped -> Starting -> Running -> Stopping -> Stopped`, plus `Error` recovery to `Stopped`), preventing invalid double-starts or inconsistent state.
+- Typed errors via `thiserror` and lightweight startup timing metrics.
+
+### 2.3 Pure-Rust ADB Bridge (`emu-adb`)
+- Implements the Android Debug Bridge TCP wire protocol directly over `tokio::net::TcpStream`, avoiding reliance on large external ADB binaries:
+  - 24-byte packet header encoding/decoding (`command`, `arg0`, `arg1`, `data_length`, `data_checksum`, `magic = command ^ 0xFFFF_FFFF`).
+  - Handshake (`CNXN`), stream lifecycle (`OPEN`, `OKAY`, `WRTE`, `CLSE`), and explicit error reporting when the peer requires RSA `AUTH`.
+- Provides high-level async helpers: `shell`, `getprop`, and `screencap` (raw stream).
+- Tested against an in-process mock ADB TCP server for deterministic CI verification.
+
+### 2.4 Planned Graphics & Rendering Pipeline (`emu-gfx`, Milestone 2)
+- Single `winit` window backed by a `wgpu` swapchain (Vulkan / Direct3D 12 auto-selection).
+- Low-latency presentation modes (`Mailbox` / `Immediate`) with a triple-buffered RGBA8/BGRA8 frame ring buffer to decouple frame ingestion from display presentation.
+- Modular `FrameSource` trait supporting synthetic benchmark frames, raw shared-memory/socket frame streams, and fallback ADB capture.
+- Optional WGSL compute or async CPU decoding for compressed texture formats on GPUs without native hardware support.
+
+### 2.5 Planned Input & Keymapping Engine (`emu-input`, Milestone 3)
+- TOML-based keymapping profiles mapping keyboard, mouse, and gamepad inputs (`winit` / `gilrs`) to normalized guest touch coordinates.
+- Lock-free event dispatch over bounded channels targeting sub-millisecond host enqueue latency.
+- Core gaming primitives: multi-touch tap slots, WASD virtual D-pad with diagonal smoothing, and relative mouse-lock camera aim with configurable X/Y sensitivity.
+- `InputSink` abstraction supporting unit-test mocks, future `virtio-input`, and optional debug fallbacks.
+
+### 2.6 Planned UI Shell & Optimizations (`emu-ui`, Milestone 4)
+- Lightweight immediate-mode UI (`egui` + `egui-wgpu` + `egui-winit`) rendered inside the same `wgpu` pass as the guest framebuffer to avoid extra window layers or frame copies.
+- Optional host allocator evaluation, CPU core pinning / thread affinity on Windows, and minimal quick-control sidebar (start/stop, FPS cap, overlay toggle, ADB/WHPX status).
+
+## 3. Workspace Layout
+
+```text
+emulator-rust/
+├── Cargo.toml                  # Virtual workspace + shared dependencies & release profile
+├── ARCHITECTURE.md             # This technical specification
+├── README.md                   # Project overview, quickstart, and disclaimer
+├── LICENSE-MIT                 # MIT license
+├── LICENSE-APACHE              # Apache 2.0 license
+├── configs/
+│   └── default-instance.toml   # Sample AOSP x86_64 instance configuration
+└── crates/
+    ├── emu-core/               # Domain config, validation, state machine, error types
+    ├── emu-vmm/                # VmBackend trait, host/WHPX probe, QEMU/AOSP runner
+    ├── emu-adb/                # Pure-Rust async ADB TCP client & protocol codec
+    └── emu-app/                # Lean CLI entry point
+```
+
+Planned crates: `emu-virtio`, `emu-gfx`, `emu-input`, `emu-audio`, `emu-ui`.
+
+## 4. Clean-Room & Legal Boundaries
+
+| Area | Approach | Rationale |
+|---|---|---|
+| Host controller, config, CLI, ADB client, UI, keymapper | 100% pure Rust | Maximizes performance, memory safety, and minimal footprint. |
+| Hypervisor kernel interface | Reuse OS API (WHPX on Windows) | Eliminates custom kernel-mode drivers and signing overhead. |
+| Guest OS (`kernel`, `system.img`, `userdata.img`) | User-supplied legal AOSP `x86_64` images | Never bundled in this repository; avoids licensing and distribution issues. |
+| ARM / ARM64 binary translation | Out of scope for MVP | Focuses on native `x86_64` ABI; proprietary binary translators are never used or bundled. |
+| 3D API translation (future) | Evaluate standard open-source stacks (e.g., `virtio-gpu` + Apache 2.0 pipelines) | Avoids reimplementing full shader compilers and graphics drivers from scratch unnecessarily. |
+
+## 5. Resource Budget Targets (Host Overhead Excluding Guest RAM)
+
+| Metric | Target |
+|---|---|
+| Release host binary size | < 25 MiB (LTO, stripped) |
+| Idle host RAM overhead | < 80–120 MiB |
+| Custom kernel drivers | None |
+| Telemetry / ad / RTC services | None (0 MiB, 0 background connections) |
+| Host input-to-enqueue latency (p99) | < 1 ms (Milestone 3 target) |
+
+## 6. Milestone Roadmap
+
+1. **Milestone 1:** Workspace skeleton, `emu-core`, `emu-vmm` (`VmBackend` + WHPX probe + external QEMU/AOSP runner), `emu-adb` pure-Rust TCP client, and `emu-app` CLI.
+2. **Milestone 2:** `emu-gfx` minimal low-latency `winit` + `wgpu` framebuffer window and `emu-ui` basic performance overlay.
+3. **Milestone 3:** `emu-input` gaming keymapping engine, multi-touch/D-pad/aim state machines, and latency benchmarking.
+4. **Milestone 4:** Memory/allocator tuning, CPU pinning, minimal control sidebar, and comparative release benchmarks.

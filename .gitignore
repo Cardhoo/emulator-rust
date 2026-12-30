@@ -1,0 +1,52 @@
+# Local proprietary reference directory (never commit)
+BlueStacks_msi5/
+
+# Rust build artifacts
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# Virtual machine images, disks, and ROMs
+*.vhd
+*.vhdx
+*.vdi
+*.qcow2
+*.raw
+*.img
+*.iso
+*.bin
+
+# Compiled binaries, libraries, and drivers
+*.exe
+*.dll
+*.sys
+*.so
+*.dylib
+*.pdb
+
+# Logs, dumps, and local runtime state
+*.log
+*.log.*
+*.dmp
+*.tmp
+*.bak
+*.bak-*
+instances/
+cache/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor and assistant metadata
+.agent/
+.agents/
+.cursor/
+.claude/
+.gemini/
+.windsurf/
+.vscode/
+.idea/
+CLAUDE.md
+AGENTS.md

@@ -1,0 +1,22 @@
+[package]
+name = "emu-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Lightweight CLI host entry point for emulator-rust"
+
+[[bin]]
+name = "emu-app"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+emu-adb.workspace = true
+emu-core.workspace = true
+emu-vmm.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/emu-core",
+    "crates/emu-vmm",
+    "crates/emu-adb",
+    "crates/emu-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.78"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Cardhoo/emulator-rust"
+authors = ["Cardhoo"]
+description = "Lightweight, modular, clean-room Android emulator host runtime built in Rust"
+
+[workspace.dependencies]
+emu-core = { path = "crates/emu-core" }
+emu-vmm = { path = "crates/emu-vmm" }
+emu-adb = { path = "crates/emu-adb" }
+
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

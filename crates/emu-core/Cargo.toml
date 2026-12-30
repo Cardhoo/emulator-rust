@@ -1,0 +1,14 @@
+[package]
+name = "emu-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Core configuration, lifecycle state machine, errors, and metrics for emulator-rust"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true

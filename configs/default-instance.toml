@@ -1,0 +1,21 @@
+# Example clean-room instance configuration (user-supplied AOSP x86_64 image)
+name = "default"
+abi = "x86_64"
+cpus = 2
+memory_mb = 2048
+width = 1600
+height = 900
+dpi = 240
+max_fps = 60
+adb_port = 5555
+
+[hypervisor]
+backend = "qemu"
+prefer_whpx = true
+# Path to a legal user-supplied AOSP x86_64 kernel or system disk image:
+# qemu_binary = "qemu-system-x86_64"
+# kernel_path = "/path/to/aosp/kernel"
+# system_image = "/path/to/aosp/system.img"
+# data_image = "/path/to/aosp/userdata.img"
+# initrd_path = "/path/to/aosp/ramdisk.img"
+# extra_args = []
