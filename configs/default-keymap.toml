@@ -1,0 +1,43 @@
+# Clean-room example keymapping profile (normalized 0.0..=1.0 screen coordinates)
+name = "default-fps"
+game_mode_toggle_key = "F2"
+
+[[taps]]
+id = "fire"
+key = "MouseLeft"
+x = 0.86
+y = 0.72
+
+[[taps]]
+id = "jump"
+key = "Space"
+x = 0.92
+y = 0.56
+
+[[taps]]
+id = "reload"
+key = "R"
+x = 0.78
+y = 0.82
+
+[[dpads]]
+id = "move"
+up = "W"
+down = "S"
+left = "A"
+right = "D"
+center_x = 0.16
+center_y = 0.74
+radius_x = 0.08
+radius_y = 0.13
+
+[[aims]]
+id = "camera"
+toggle_key = "F3"
+center_x = 0.62
+center_y = 0.48
+sensitivity_x = 0.0018
+sensitivity_y = 0.0024
+max_delta_x = 0.18
+max_delta_y = 0.18
+reset_on_bounds = true

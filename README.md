@@ -23,10 +23,11 @@ crates/
 ├── emu-adb/    # Pure-Rust async ADB TCP client (CNXN, OPEN, WRTE, OKAY, CLSE)
 ├── emu-ui/     # Minimal immediate-mode egui performance overlay
 ├── emu-gfx/    # Low-latency winit + wgpu framebuffer presenter & frame ring buffer
-└── emu-app/    # Minimal CLI entry point (probe, init-config, validate, run, preview, adb)
+├── emu-input/  # Gaming keymapping engine, multi-touch slots & virtio-input encoder
+└── emu-app/    # Minimal CLI entry point (probe, validate, run, preview, bench-input, adb)
 ```
 
-Planned crates for upcoming milestones: `emu-virtio`, `emu-input` (low-latency keymapping engine), and `emu-audio` (`cpal`).
+Planned crates for upcoming milestones: `emu-virtio` and `emu-audio` (`cpal`).
 
 ## Prerequisites
 
@@ -58,6 +59,10 @@ cargo run -p emu-app -- run instance.toml
 # Open the low-latency wgpu framebuffer preview window (synthetic 120 FPS test source)
 cargo run -p emu-app -- preview --source synthetic --width 1280 --height 720 --fps 120
 
+# Validate a keymapping profile and benchmark host dispatch latency
+cargo run -p emu-app -- keymap-validate configs/default-keymap.toml
+cargo run -p emu-app -- bench-input --profile configs/default-keymap.toml --events 50000
+
 # Stream frames from an ADB endpoint (raw screencap fallback)
 cargo run -p emu-app -- preview --source adb --addr 127.0.0.1:5555 --fps 10
 
@@ -70,7 +75,7 @@ cargo run -p emu-app -- adb-shell --addr 127.0.0.1:5555 "uname -a"
 
 - **Milestone 1 (Done):** Cargo workspace skeleton, core config/state machine, `VmBackend` trait + Windows WHPX capability probe + external QEMU/AOSP `x86_64` runner, pure-Rust async ADB TCP client, and CLI (`emu-app`).
 - **Milestone 2 (Done):** Minimal low-latency `winit` + `wgpu` framebuffer window (`emu-gfx`) with reusable latest-frame ring buffer, synthetic/TCP/ADB frame sources, and a single-pass `egui` performance overlay (`emu-ui`).
-- **Milestone 3:** Gaming-focused keymapping and input injection engine (multi-touch slots, WASD D-pad smoothing, relative mouse-lock FPS aim, TOML profiles).
+- **Milestone 3 (Done):** Gaming keymapping and input injection engine (`emu-input`) with TOML profiles, 10-slot multi-touch allocator, diagonal-normalized WASD D-pad, auto-recentering FPS mouse aim, `virtio-input` multi-touch protocol B encoder, and latency benchmark CLI (`bench-input`).
 - **Milestone 4:** Memory allocator tuning, CPU core pinning / thread priority, minimal `egui` control sidebar, and release benchmarking.
 
 ## Disclaimer

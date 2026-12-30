@@ -70,13 +70,13 @@ flowchart LR
 - Lightweight immediate-mode `egui` overlay rendered inside the same `wgpu` render pass as the guest framebuffer (zero extra window layers or frame copies).
 - Toggleable live via `F1` (`Esc` closes cleanly).
 
-### 2.5 Planned Input & Keymapping Engine (`emu-input`, Milestone 3)
-- TOML-based keymapping profiles mapping keyboard, mouse, and gamepad inputs (`winit` / `gilrs`) to normalized guest touch coordinates.
-- Lock-free event dispatch over bounded channels targeting sub-millisecond host enqueue latency.
-- Core gaming primitives: multi-touch tap slots, WASD virtual D-pad with diagonal smoothing, and relative mouse-lock camera aim with configurable X/Y sensitivity.
-- `InputSink` abstraction supporting unit-test mocks, future `virtio-input`, and optional debug fallbacks.
+### 2.6 Input & Keymapping Engine (`emu-input`, Milestone 3)
+- Clean-room TOML keymapping profiles (`KeymapProfile`) mapping keyboard, mouse, and aim toggles to normalized `0.0..=1.0` guest coordinates.
+- Deterministic 10-slot multi-touch allocator with zero-allocation hot-path latency histogram (`LatencyHistogram`).
+- Core gaming primitives: multi-touch tap slots, unit-vector normalized WASD virtual D-pad, FPS relative mouse-lock camera drag with automatic bound recentering, and `F2` Game/Cursor mode toggle releasing all active slots cleanly.
+- `InputSink` trait and `encode_virtio_touch` encoding to Linux multi-touch protocol B (`EV_ABS` / `ABS_MT_*`, `SYN_REPORT`) ready for `virtio-input`.
 
-### 2.6 Planned UI Shell & Optimizations (`emu-ui`, Milestone 4)
+### 2.7 Planned UI Shell & Optimizations (Milestone 4)
 - Lightweight immediate-mode UI (`egui` + `egui-wgpu` + `egui-winit`) rendered inside the same `wgpu` pass as the guest framebuffer to avoid extra window layers or frame copies.
 - Optional host allocator evaluation, CPU core pinning / thread affinity on Windows, and minimal quick-control sidebar (start/stop, FPS cap, overlay toggle, ADB/WHPX status).
 
@@ -97,10 +97,11 @@ emulator-rust/
     ├── emu-adb/                # Pure-Rust async ADB TCP client & protocol codec
     ├── emu-ui/                 # Minimal immediate-mode egui performance overlay
     ├── emu-gfx/                # Low-latency winit + wgpu presenter & frame ring buffer
+    ├── emu-input/              # Gaming keymapping engine & virtio-input encoder
     └── emu-app/                # Lean CLI entry point
 ```
 
-Planned crates: `emu-virtio`, `emu-input`, `emu-audio`.
+Planned crates: `emu-virtio`, `emu-audio`.
 
 ## 4. Clean-Room & Legal Boundaries
 

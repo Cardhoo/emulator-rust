@@ -11,6 +11,9 @@ use emu_gfx::{
     run_preview_window, spawn_adb_screencap_source, spawn_raw_tcp_source, spawn_synthetic_source,
     FrameRingBuffer, PresentModePref, PreviewConfig,
 };
+use emu_input::{
+    encode_virtio_touch, HostInputEvent, KeymapEngine, KeymapProfile, RecordingSink,
+};
 use emu_vmm::{probe_host, InstanceController, QemuBackend};
 use tracing::{error, info};
 
@@ -117,6 +120,18 @@ enum Command {
         addr: String,
         #[arg(long, default_value = "screen.png")]
         output: PathBuf,
+    },
+
+    /// Validate a TOML keymapping profile
+    KeymapValidate { path: PathBuf },
+
+    /// Replay synthetic gaming input events and report dispatch latency
+    BenchInput {
+        #[arg(long, default_value = "configs/default-keymap.toml")]
+        profile: PathBuf,
+
+        #[arg(long, default_value_t = 50_000)]
+        events: usize,
     },
 }
 
@@ -277,6 +292,78 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("Saved {} bytes to {}", png.len(), output.display());
             Ok(())
         })?,
+        Command::KeymapValidate { path } => {
+            let profile = KeymapProfile::from_toml_file(&path)?;
+            println!(
+                "Keymap '{}' is valid (toggle={}, taps={}, dpads={}, aims={})",
+                profile.name,
+                profile.game_mode_toggle_key,
+                profile.taps.len(),
+                profile.dpads.len(),
+                profile.aims.len()
+            );
+        }
+        Command::BenchInput { profile, events } => {
+            let loaded = KeymapProfile::from_toml_file(&profile)?;
+            let mut engine = KeymapEngine::new(loaded)?;
+            let mut sink = RecordingSink::with_capacity(events * 2);
+            let mut encoded = Vec::with_capacity(events * 4);
+
+            // Activate FPS aim before replaying mixed aim, tap, and D-pad bursts.
+            engine.process(
+                &HostInputEvent::Key {
+                    code: "F3".to_owned(),
+                    pressed: true,
+                },
+                &mut sink,
+            )?;
+
+            let sequence = [
+                HostInputEvent::Key {
+                    code: "W".to_owned(),
+                    pressed: true,
+                },
+                HostInputEvent::MouseMove { dx: 4.5, dy: -1.5 },
+                HostInputEvent::Key {
+                    code: "D".to_owned(),
+                    pressed: true,
+                },
+                HostInputEvent::Key {
+                    code: "MouseLeft".to_owned(),
+                    pressed: true,
+                },
+                HostInputEvent::MouseMove { dx: -3.0, dy: 2.0 },
+                HostInputEvent::Key {
+                    code: "MouseLeft".to_owned(),
+                    pressed: false,
+                },
+                HostInputEvent::Key {
+                    code: "W".to_owned(),
+                    pressed: false,
+                },
+                HostInputEvent::Key {
+                    code: "D".to_owned(),
+                    pressed: false,
+                },
+            ];
+
+            for i in 0..events {
+                engine.process(&sequence[i % sequence.len()], &mut sink)?;
+            }
+            for ev in &sink.events {
+                encode_virtio_touch(*ev, 32_767, 32_767, &mut encoded);
+            }
+
+            println!("Profile:          {}", engine.profile().name);
+            let lat = engine.latency_mut();
+            println!("Host events:      {events}");
+            println!("Touch events:     {}", sink.events.len());
+            println!("Virtio records:   {}", encoded.len());
+            println!("Dispatch p50:     {:.3} us", lat.percentile_us(50.0));
+            println!("Dispatch p95:     {:.3} us", lat.percentile_us(95.0));
+            println!("Dispatch p99:     {:.3} us", lat.percentile_us(99.0));
+            println!("Dispatch max:     {:.3} us", lat.max_us());
+        }
     }
     Ok(())
 }

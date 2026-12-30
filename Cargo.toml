@@ -6,6 +6,7 @@ members = [
     "crates/emu-adb",
     "crates/emu-ui",
     "crates/emu-gfx",
+    "crates/emu-input",
     "crates/emu-app",
 ]
 
@@ -24,6 +25,7 @@ emu-vmm = { path = "crates/emu-vmm" }
 emu-adb = { path = "crates/emu-adb" }
 emu-ui = { path = "crates/emu-ui" }
 emu-gfx = { path = "crates/emu-gfx" }
+emu-input = { path = "crates/emu-input" }
 
 clap = { version = "4", features = ["derive"] }
 egui = { version = "0.29", default-features = false, features = ["default_fonts"] }
