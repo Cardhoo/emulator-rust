@@ -42,6 +42,28 @@ pub struct AimBinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepeatedTapBinding {
+    pub id: String,
+    pub key: String,
+    pub x: f32,
+    pub y: f32,
+    #[serde(default = "default_repeat_interval_ms")]
+    pub interval_ms: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwipeBinding {
+    pub id: String,
+    pub key: String,
+    pub start_x: f32,
+    pub start_y: f32,
+    pub end_x: f32,
+    pub end_y: f32,
+    #[serde(default = "default_swipe_duration_ms")]
+    pub duration_ms: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeymapProfile {
     pub name: String,
     #[serde(default = "default_toggle_key")]
@@ -52,10 +74,22 @@ pub struct KeymapProfile {
     pub dpads: Vec<DpadBinding>,
     #[serde(default)]
     pub aims: Vec<AimBinding>,
+    #[serde(default)]
+    pub repeated_taps: Vec<RepeatedTapBinding>,
+    #[serde(default)]
+    pub swipes: Vec<SwipeBinding>,
 }
 
 const fn default_true() -> bool {
     true
+}
+
+const fn default_repeat_interval_ms() -> u32 {
+    80
+}
+
+const fn default_swipe_duration_ms() -> u32 {
+    180
 }
 
 fn default_toggle_key() -> String {
@@ -94,6 +128,16 @@ impl KeymapProfile {
 
     pub fn to_toml_string(&self) -> Result<String, InputError> {
         Ok(toml::to_string_pretty(self)?)
+    }
+
+    pub fn to_toml_file(&self, path: impl AsRef<Path>) -> Result<(), InputError> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        let body = self.to_toml_string()?;
+        fs::write(path, body)?;
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), InputError> {
@@ -173,6 +217,52 @@ impl KeymapProfile {
             check_positive("aim.max_delta_y", aim.max_delta_y)?;
         }
 
+        for rt in &self.repeated_taps {
+            if rt.id.trim().is_empty() || !ids.insert(rt.id.as_str()) {
+                return Err(InputError::InvalidProfile(format!(
+                    "repeated_tap id '{}' is empty or duplicated",
+                    rt.id
+                )));
+            }
+            if rt.key.trim().is_empty() {
+                return Err(InputError::InvalidProfile(format!(
+                    "repeated_tap '{}' key must not be empty",
+                    rt.id
+                )));
+            }
+            check_norm("repeated_tap.x", rt.x)?;
+            check_norm("repeated_tap.y", rt.y)?;
+            if rt.interval_ms == 0 {
+                return Err(InputError::InvalidProfile(
+                    "repeated_tap.interval_ms must be > 0".to_owned(),
+                ));
+            }
+        }
+
+        for sw in &self.swipes {
+            if sw.id.trim().is_empty() || !ids.insert(sw.id.as_str()) {
+                return Err(InputError::InvalidProfile(format!(
+                    "swipe id '{}' is empty or duplicated",
+                    sw.id
+                )));
+            }
+            if sw.key.trim().is_empty() {
+                return Err(InputError::InvalidProfile(format!(
+                    "swipe '{}' key must not be empty",
+                    sw.id
+                )));
+            }
+            check_norm("swipe.start_x", sw.start_x)?;
+            check_norm("swipe.start_y", sw.start_y)?;
+            check_norm("swipe.end_x", sw.end_x)?;
+            check_norm("swipe.end_y", sw.end_y)?;
+            if sw.duration_ms == 0 {
+                return Err(InputError::InvalidProfile(
+                    "swipe.duration_ms must be > 0".to_owned(),
+                ));
+            }
+        }
+
         Ok(())
     }
 }
@@ -224,6 +314,8 @@ radius_y = 0.12
             ],
             dpads: Vec::new(),
             aims: Vec::new(),
+            repeated_taps: Vec::new(),
+            swipes: Vec::new(),
         };
         assert!(bad.validate().is_err());
 
@@ -246,6 +338,8 @@ radius_y = 0.12
             ],
             dpads: Vec::new(),
             aims: Vec::new(),
+            repeated_taps: Vec::new(),
+            swipes: Vec::new(),
         };
         assert!(dup.validate().is_err());
     }

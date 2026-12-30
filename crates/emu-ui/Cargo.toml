@@ -10,3 +10,4 @@ description = "Minimal immediate-mode performance overlay for emulator-rust"
 
 [dependencies]
 egui.workspace = true
+emu-input.workspace = true

@@ -126,6 +126,10 @@ enum Command {
         #[arg(long)]
         keymap: Option<PathBuf>,
 
+        /// Open the interactive Controls Editor panel on startup (toggleable via F6)
+        #[arg(long)]
+        editor: bool,
+
         /// Optional EIN1 TCP virtio-input endpoint to forward touch events to
         #[arg(long)]
         input_addr: Option<String>,
@@ -150,6 +154,10 @@ enum Command {
         /// Optional TOML keymapping profile
         #[arg(long)]
         keymap: Option<PathBuf>,
+
+        /// Open the interactive Controls Editor panel on startup (toggleable via F6)
+        #[arg(long)]
+        editor: bool,
 
         /// Optional EFR1 raw TCP framebuffer endpoint (defaults to synthetic when --no-vm)
         #[arg(long)]
@@ -412,6 +420,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             pin_cores,
             high_priority,
             keymap,
+            editor,
             input_addr,
             audio_addr,
             volume,
@@ -421,6 +430,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 Some(spec) => Some(parse_core_list(&spec)?),
                 None => None,
             };
+            let keymap_path = keymap.clone();
             let keymap_engine = match keymap {
                 Some(path) => {
                     let profile = KeymapProfile::from_toml_file(&path)?;
@@ -468,6 +478,8 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 pin_cores: parsed_cores,
                 high_priority,
                 keymap_engine,
+                keymap_path,
+                open_editor: editor,
                 input_tcp_addr: input_addr,
                 audio_control,
                 audio_ring,
@@ -484,6 +496,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Session {
             path,
             keymap,
+            editor,
             frame_addr,
             input_addr,
             audio_addr,
@@ -505,6 +518,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 None => None,
             };
+            let keymap_path = keymap.clone();
             let keymap_engine = match keymap {
                 Some(kp) => {
                     let profile = KeymapProfile::from_toml_file(&kp)?;
@@ -631,6 +645,8 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 pin_cores: parsed_cores,
                 high_priority,
                 keymap_engine,
+                keymap_path,
+                open_editor: editor,
                 input_tcp_addr: input_addr,
                 audio_control,
                 audio_ring,

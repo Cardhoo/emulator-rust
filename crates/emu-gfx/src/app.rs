@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -6,8 +7,11 @@ use emu_audio::{AudioControl, AudioRingBuffer};
 use emu_core::{
     apply_current_thread_affinity, boost_current_thread_priority, process_rss_mb,
 };
-use emu_input::{HostInputEvent, InputError, InputSink, KeymapEngine, TouchEvent};
-use emu_ui::{draw_control_sidebar, draw_perf_overlay, draw_touch_indicators, OverlayStats};
+use emu_input::{HostInputEvent, InputError, InputSink, KeymapEngine, KeymapProfile, TouchEvent};
+use emu_ui::{
+    draw_control_sidebar, draw_controls_editor, draw_keymap_hints, draw_perf_overlay,
+    draw_touch_indicators, ControlsEditorState, OverlayStats,
+};
 use emu_virtio::TcpVirtioInputSink;
 use tracing::{error, info, warn};
 use winit::application::ApplicationHandler;
@@ -77,6 +81,8 @@ pub struct PreviewConfig {
     pub pin_cores: Option<Vec<usize>>,
     pub high_priority: bool,
     pub keymap_engine: Option<KeymapEngine>,
+    pub keymap_path: Option<PathBuf>,
+    pub open_editor: bool,
     pub input_tcp_addr: Option<String>,
     pub audio_control: Option<AudioControl>,
     pub audio_ring: Option<AudioRingBuffer>,
@@ -97,6 +103,8 @@ impl Default for PreviewConfig {
             pin_cores: None,
             high_priority: false,
             keymap_engine: None,
+            keymap_path: None,
+            open_editor: false,
             input_tcp_addr: None,
             audio_control: None,
             audio_ring: None,
@@ -121,6 +129,9 @@ struct PreviewApp {
     cached_rss_mb: Option<f32>,
     pinned_label: Option<String>,
     keymap: Option<KeymapEngine>,
+    editor_profile: KeymapProfile,
+    saved_profile: KeymapProfile,
+    editor: ControlsEditorState,
     input_sink: ActiveInputSink,
     audio_control: Option<AudioControl>,
     audio_ring: Option<AudioRingBuffer>,
@@ -130,6 +141,9 @@ struct PreviewApp {
 
 impl PreviewApp {
     fn is_game_mode(&self) -> bool {
+        if self.editor.open {
+            return false;
+        }
         self.keymap
             .as_ref()
             .map(KeymapEngine::is_game_mode)
@@ -249,6 +263,19 @@ impl ApplicationHandler for PreviewApp {
                                 if let Some(ctrl) = self.audio_control.as_ref() {
                                     ctrl.toggle_muted();
                                 }
+                                return;
+                            }
+                            KeyCode::F6 => {
+                                self.editor.open = !self.editor.open;
+                                if self.editor.open {
+                                    if let Some(engine) = self.keymap.as_mut() {
+                                        let _ = engine.release_all(&mut self.input_sink);
+                                    }
+                                }
+                                return;
+                            }
+                            KeyCode::F7 => {
+                                self.editor.show_hints = !self.editor.show_hints;
                                 return;
                             }
                             KeyCode::F2 if self.keymap.is_none() => {
@@ -396,22 +423,98 @@ impl ApplicationHandler for PreviewApp {
                 let raw_input = egui_state.take_egui_input(window.as_ref());
                 let show_overlay = self.show_overlay;
                 let show_sidebar = self.show_sidebar;
+                let editor_open = self.editor.open;
+                let show_hints = self.editor.show_hints;
                 let mut sidebar_actions = None;
+                let mut editor_actions = None;
+                let editor_profile = &mut self.editor_profile;
+                let editor_state = &mut self.editor;
                 let full_output = self.egui_ctx.run(raw_input, |ctx| {
+                    if editor_open {
+                        editor_actions = Some(draw_controls_editor(
+                            ctx,
+                            editor_profile,
+                            editor_state,
+                            stats.content_rect,
+                        ));
+                    } else {
+                        if show_hints {
+                            draw_keymap_hints(ctx, editor_profile, stats.content_rect, None);
+                        }
+                        if show_sidebar {
+                            sidebar_actions = Some(draw_control_sidebar(ctx, &stats));
+                        }
+                    }
                     draw_touch_indicators(ctx, &stats);
                     if show_overlay {
                         draw_perf_overlay(ctx, &stats);
-                    }
-                    if show_sidebar {
-                        sidebar_actions = Some(draw_control_sidebar(ctx, &stats));
                     }
                 });
                 egui_state
                     .handle_platform_output(window.as_ref(), full_output.platform_output.clone());
 
+                if let Some(ea) = editor_actions {
+                    if ea.close_requested {
+                        self.editor.open = false;
+                    }
+                    if ea.reset_requested {
+                        self.editor_profile = self.saved_profile.clone();
+                        self.editor.dirty = false;
+                        self.editor.selected = None;
+                        self.editor.status_msg = Some("Reset to saved profile.".to_owned());
+                        if let Some(engine) = self.keymap.as_mut() {
+                            let _ = engine.replace_profile(
+                                self.editor_profile.clone(),
+                                &mut self.input_sink,
+                            );
+                        }
+                    }
+                    if ea.profile_changed {
+                        if let Some(engine) = self.keymap.as_mut() {
+                            if let Err(err) = engine.replace_profile(
+                                self.editor_profile.clone(),
+                                &mut self.input_sink,
+                            ) {
+                                self.editor.status_msg = Some(format!("Validation: {err}"));
+                            }
+                        }
+                    }
+                    if ea.save_requested {
+                        match self.editor_profile.validate().and_then(|()| {
+                            self.editor_profile.to_toml_file(&self.editor.profile_path)
+                        }) {
+                            Ok(()) => {
+                                self.saved_profile = self.editor_profile.clone();
+                                self.editor.dirty = false;
+                                self.editor.status_msg = Some(format!(
+                                    "Saved to {}",
+                                    self.editor.profile_path.display()
+                                ));
+                                if let Some(engine) = self.keymap.as_mut() {
+                                    let _ = engine.replace_profile(
+                                        self.editor_profile.clone(),
+                                        &mut self.input_sink,
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                self.editor.status_msg = Some(format!("Save failed: {err}"));
+                            }
+                        }
+                    }
+                }
+
                 if let Some(actions) = sidebar_actions {
                     if actions.toggle_overlay {
                         self.show_overlay = !self.show_overlay;
+                    }
+                    if actions.toggle_editor {
+                        self.editor.open = !self.editor.open;
+                        if self.editor.open {
+                            if let Some(engine) = self.keymap.as_mut() {
+                                let _ = engine.release_all(&mut self.input_sink);
+                            }
+                        }
                     }
                     if actions.toggle_game_mode {
                         let next_mode = !game_mode;
@@ -522,6 +625,24 @@ pub fn run_preview_window(
     };
 
     let keymap = config.keymap_engine.take();
+    let keymap_path = config
+        .keymap_path
+        .take()
+        .unwrap_or_else(|| PathBuf::from("configs/default-keymap.toml"));
+    let editor_profile = keymap
+        .as_ref()
+        .map(|k| k.profile().clone())
+        .unwrap_or_else(|| KeymapProfile {
+            name: "default".to_owned(),
+            game_mode_toggle_key: "F2".to_owned(),
+            taps: Vec::new(),
+            dpads: Vec::new(),
+            aims: Vec::new(),
+            repeated_taps: Vec::new(),
+            swipes: Vec::new(),
+        });
+    let saved_profile = editor_profile.clone();
+    let editor = ControlsEditorState::with_path(keymap_path, config.open_editor);
     let audio_control = config.audio_control.take();
     let audio_ring = config.audio_ring.take();
     let show_overlay = config.show_overlay;
@@ -547,6 +668,9 @@ pub fn run_preview_window(
         cached_rss_mb: None,
         pinned_label,
         keymap,
+        editor_profile,
+        saved_profile,
+        editor,
         input_sink,
         audio_control,
         audio_ring,

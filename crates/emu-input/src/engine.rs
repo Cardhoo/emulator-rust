@@ -92,6 +92,17 @@ impl KeymapEngine {
         &self.profile
     }
 
+    pub fn replace_profile(
+        &mut self,
+        profile: KeymapProfile,
+        sink: &mut impl InputSink,
+    ) -> Result<(), InputError> {
+        profile.validate()?;
+        self.release_all(sink)?;
+        *self = Self::new(profile)?;
+        Ok(())
+    }
+
     pub fn is_game_mode(&self) -> bool {
         self.game_mode
     }
@@ -499,6 +510,8 @@ mod tests {
                 max_delta_y: 0.1,
                 reset_on_bounds: true,
             }],
+            repeated_taps: Vec::new(),
+            swipes: Vec::new(),
         }
     }
 

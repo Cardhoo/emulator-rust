@@ -1,3 +1,10 @@
+pub mod editor;
+
+pub use editor::{
+    draw_controls_editor, draw_keymap_hints, ControlsEditorState, EditorActions, EditorTab,
+    SelectedControl,
+};
+
 use egui::{Align2, Color32, Context, Frame, Margin, RichText, Rounding, Stroke};
 
 #[derive(Debug, Clone)]
@@ -63,6 +70,7 @@ impl Default for OverlayStats {
 pub struct ControlActions {
     pub toggle_overlay: bool,
     pub toggle_game_mode: bool,
+    pub toggle_editor: bool,
     pub toggle_mute: bool,
     pub new_volume_pct: Option<u32>,
     pub request_quit: bool,
@@ -123,7 +131,7 @@ pub fn draw_perf_overlay(ctx: &Context, stats: &OverlayStats) {
                         .color(Color32::from_rgb(155, 170, 190)),
                 );
                 ui.label(
-                    RichText::new("F1: overlay  F2: mode  F4: panel  F5: mute  Esc: quit")
+                    RichText::new("F1: HUD  F2: mode  F4: panel  F5: mute  F6: editor  F7: hints  Esc: quit")
                         .size(10.0_f32)
                         .color(Color32::from_rgb(125, 140, 160)),
                 );
@@ -204,6 +212,9 @@ pub fn draw_control_sidebar(ctx: &Context, stats: &OverlayStats) -> ControlActio
             };
             if ui.button(mode_label).clicked() {
                 actions.toggle_game_mode = true;
+            }
+            if ui.button("Controls Editor (F6)").clicked() {
+                actions.toggle_editor = true;
             }
 
             if stats.audio_enabled {

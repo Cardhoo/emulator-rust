@@ -70,9 +70,8 @@ cargo run --release -p emu-app -- adb-display --addr 127.0.0.1:5555 --width 1600
 cargo run --release -p emu-app -- adb-install --addr 127.0.0.1:5555 path/to/app.apk
 cargo run --release -p emu-app -- adb-launch --addr 127.0.0.1:5555 com.example.app
 
-# Start a unified session (VM + video + input + audio + sidebar)
-cargo run --release -p emu-app -- session configs/default-instance.toml --keymap configs/default-keymap.toml --sidebar
-# (add --no-vm to test host UI/input/audio without booting QEMU, or --frame-addr / --input-addr / --audio-addr)
+# Open the emulator window with the interactive dark Controls Editor (drag-and-drop buttons, D-pad, Aim, Swipe, Save/Reset TOML)
+cargo run --release -p emu-app -- session configs/default-instance.toml --no-vm --keymap configs/default-keymap.toml --editor
 
 # Open the preview window with live keymapping, visual touch dots, sidebar, and optional EIN1 virtio-input stream
 cargo run --release -p emu-app -- preview --source synthetic --keymap configs/default-keymap.toml --sidebar --high-priority --pin-cores 0,1,2,3
@@ -122,6 +121,7 @@ Measured on Windows `x86_64` (8 logical CPUs, 16 GiB RAM, NVIDIA GeForce GTX 165
 - **Milestone 7 (Done):** Unified `session` runner tying together `InstanceController`, `EFR1` video, `EIN1` input, `EAU1` audio, live `F5` mute / `0..=200%` volume slider controls in the `egui` sidebar, and clean coordinated shutdown.
 - **Milestone 8 (Done):** Official Android SDK / AOSP (`gfxstream`) `AvdBackend` with auto-detection (`avd-list`, `-gpu host`, `-no-metrics`, `-no-boot-anim`), pure-Rust ADB `sync:` file push, `adb-install`, `adb-launch`, and `adb-tap` commands.
 - **Milestone 9 (Done):** Pure-Rust ADB host-server smart-socket client (`127.0.0.1:5037`) with automatic fallback on `A_AUTH` for authenticated Google Play AVDs, `A_VERSION_SKIP_CHECKSUM` (`checksum = 0`) support verified live against Android 17 (`x86_64,arm64-v8a`), AVD boot DPI alignment (`-dpi-device` + `qemu.sf.lcd_density`), and `adb-devices` / `adb-display` commands.
+- **Milestone 10 (Done):** Interactive dark **Controls Editor** (`emu-ui::editor`, toggle `F6`) with drag-and-drop placement on the game viewport, `Tap spot`, `Repeated tap`, `D-pad (WASD)`, `Aim / pan`, and `Swipe` controls, inline key/sensitivity inspector, live `F7` on-screen keymap hints, and TOML Save/Reset with hot-reload into `KeymapEngine`.
 
 ## Disclaimer
 

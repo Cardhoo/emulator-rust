@@ -8,4 +8,6 @@ pub use events::{
     RecordingSink, TouchEvent, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT,
     ABS_MT_TRACKING_ID, BTN_TOUCH, EV_ABS, EV_KEY, EV_SYN, SYN_REPORT,
 };
-pub use profile::{AimBinding, DpadBinding, KeymapProfile, TapBinding};
+pub use profile::{
+    AimBinding, DpadBinding, KeymapProfile, RepeatedTapBinding, SwipeBinding, TapBinding,
+};

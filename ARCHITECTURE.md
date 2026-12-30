@@ -104,6 +104,10 @@ flowchart LR
 - `emu-adb::server` (`AdbServerClient`) implements the standard 4-hex-prefixed smart-socket protocol (`127.0.0.1:5037`) so authenticated Play Store AVDs and USB/Wi-Fi devices work seamlessly with automatic fallback when direct TCP `adbd` requests `A_AUTH`.
 - `AvdBackend` passes `-dpi-device` and `-prop qemu.sf.lcd_density` alongside `-skin <width>x<height>` to avoid oversized mobile density on landscape desktop displays.
 
+### 2.13 Interactive Controls Editor & Keymap Hints (Milestone 10)
+- `emu-ui::editor` adds a dark right-hand Controls Editor panel (`F6` / `--editor`) with `Keyboard & Mouse` / `Gamepad` tabs, drag-and-drop viewport handles for `Tap`, `RepeatedTap`, `D-Pad`, `Aim`, and `Swipe` bindings, an inline inspector (key, coordinates, radius, sensitivity, interval, delete), and TOML Save/Reset with live `KeymapEngine::replace_profile` hot-reload.
+- `draw_keymap_hints` (`F7`) renders semi-transparent on-screen control badges over the guest viewport during play.
+
 ## 3. Workspace Layout
 
 ```text
