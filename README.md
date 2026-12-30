@@ -21,10 +21,12 @@ crates/
 ├── emu-core/   # Instance configuration (TOML), validation, lifecycle state machine, errors
 ├── emu-vmm/    # VmBackend trait, host/WHPX capability probe, QEMU/AOSP runner backend
 ├── emu-adb/    # Pure-Rust async ADB TCP client (CNXN, OPEN, WRTE, OKAY, CLSE)
-└── emu-app/    # Minimal CLI entry point (probe, init-config, validate, run, adb commands)
+├── emu-ui/     # Minimal immediate-mode egui performance overlay
+├── emu-gfx/    # Low-latency winit + wgpu framebuffer presenter & frame ring buffer
+└── emu-app/    # Minimal CLI entry point (probe, init-config, validate, run, preview, adb)
 ```
 
-Planned crates for upcoming milestones: `emu-virtio`, `emu-gfx` (`winit` + `wgpu`), `emu-input` (low-latency keymapping engine), `emu-audio` (`cpal`), and `emu-ui` (`egui`).
+Planned crates for upcoming milestones: `emu-virtio`, `emu-input` (low-latency keymapping engine), and `emu-audio` (`cpal`).
 
 ## Prerequisites
 
@@ -53,6 +55,12 @@ cargo run -p emu-app -- validate instance.toml
 # Launch a configured AOSP x86_64 instance (requires QEMU and user-supplied images)
 cargo run -p emu-app -- run instance.toml
 
+# Open the low-latency wgpu framebuffer preview window (synthetic 120 FPS test source)
+cargo run -p emu-app -- preview --source synthetic --width 1280 --height 720 --fps 120
+
+# Stream frames from an ADB endpoint (raw screencap fallback)
+cargo run -p emu-app -- preview --source adb --addr 127.0.0.1:5555 --fps 10
+
 # Talk directly to an ADB TCP endpoint using the pure-Rust client
 cargo run -p emu-app -- adb-getprop --addr 127.0.0.1:5555 ro.build.version.release
 cargo run -p emu-app -- adb-shell --addr 127.0.0.1:5555 "uname -a"
@@ -60,8 +68,8 @@ cargo run -p emu-app -- adb-shell --addr 127.0.0.1:5555 "uname -a"
 
 ## Roadmap
 
-- **Milestone 1 (Current):** Cargo workspace skeleton, core config/state machine, `VmBackend` trait + Windows WHPX capability probe + external QEMU/AOSP `x86_64` runner, pure-Rust async ADB TCP client, and CLI (`emu-app`).
-- **Milestone 2:** Minimal low-latency `winit` + `wgpu` framebuffer window with triple-buffered frame ingestion and lightweight frame-time overlay.
+- **Milestone 1 (Done):** Cargo workspace skeleton, core config/state machine, `VmBackend` trait + Windows WHPX capability probe + external QEMU/AOSP `x86_64` runner, pure-Rust async ADB TCP client, and CLI (`emu-app`).
+- **Milestone 2 (Done):** Minimal low-latency `winit` + `wgpu` framebuffer window (`emu-gfx`) with reusable latest-frame ring buffer, synthetic/TCP/ADB frame sources, and a single-pass `egui` performance overlay (`emu-ui`).
 - **Milestone 3:** Gaming-focused keymapping and input injection engine (multi-touch slots, WASD D-pad smoothing, relative mouse-lock FPS aim, TOML profiles).
 - **Milestone 4:** Memory allocator tuning, CPU core pinning / thread priority, minimal `egui` control sidebar, and release benchmarking.
 

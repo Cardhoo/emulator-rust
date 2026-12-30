@@ -16,6 +16,7 @@ path = "src/main.rs"
 clap.workspace = true
 emu-adb.workspace = true
 emu-core.workspace = true
+emu-gfx.workspace = true
 emu-vmm.workspace = true
 tokio.workspace = true
 tracing.workspace = true

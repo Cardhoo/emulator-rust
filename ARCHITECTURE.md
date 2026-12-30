@@ -59,11 +59,16 @@ flowchart LR
 - Provides high-level async helpers: `shell`, `getprop`, and `screencap` (raw stream).
 - Tested against an in-process mock ADB TCP server for deterministic CI verification.
 
-### 2.4 Planned Graphics & Rendering Pipeline (`emu-gfx`, Milestone 2)
+### 2.4 Graphics & Rendering Pipeline (`emu-gfx`, Milestone 2)
 - Single `winit` window backed by a `wgpu` swapchain (Vulkan / Direct3D 12 auto-selection).
-- Low-latency presentation modes (`Mailbox` / `Immediate`) with a triple-buffered RGBA8/BGRA8 frame ring buffer to decouple frame ingestion from display presentation.
-- Modular `FrameSource` trait supporting synthetic benchmark frames, raw shared-memory/socket frame streams, and fallback ADB capture.
-- Optional WGSL compute or async CPU decoding for compressed texture formats on GPUs without native hardware support.
+- Low-latency presentation modes (`Mailbox` / `Immediate` / `Fifo` fallback) with a reusable latest-frame ring buffer (`FrameRingBuffer`) that keeps only the freshest image and recycles pixel buffers to avoid steady-state heap allocations.
+- Single fullscreen-triangle WGSL shader (`present.wgsl`) with aspect-ratio-preserving scaling and GPU-side BGRA/RGBA handling.
+- Frame ingestion sources: animated `SyntheticFrameGenerator` (for local pacing/latency testing), length-prefixed `EFR1` raw TCP stream (`spawn_raw_tcp_source`), and raw Android `screencap` v1/v2 fallback over `emu-adb`.
+- Rolling fixed-window `FrameMetrics` tracker computing FPS, last frame time, and `p95`/`p99` percentiles without per-frame allocations.
+
+### 2.5 Performance Overlay (`emu-ui`, Milestone 2)
+- Lightweight immediate-mode `egui` overlay rendered inside the same `wgpu` render pass as the guest framebuffer (zero extra window layers or frame copies).
+- Toggleable live via `F1` (`Esc` closes cleanly).
 
 ### 2.5 Planned Input & Keymapping Engine (`emu-input`, Milestone 3)
 - TOML-based keymapping profiles mapping keyboard, mouse, and gamepad inputs (`winit` / `gilrs`) to normalized guest touch coordinates.
@@ -90,10 +95,12 @@ emulator-rust/
     ├── emu-core/               # Domain config, validation, state machine, error types
     ├── emu-vmm/                # VmBackend trait, host/WHPX probe, QEMU/AOSP runner
     ├── emu-adb/                # Pure-Rust async ADB TCP client & protocol codec
+    ├── emu-ui/                 # Minimal immediate-mode egui performance overlay
+    ├── emu-gfx/                # Low-latency winit + wgpu presenter & frame ring buffer
     └── emu-app/                # Lean CLI entry point
 ```
 
-Planned crates: `emu-virtio`, `emu-gfx`, `emu-input`, `emu-audio`, `emu-ui`.
+Planned crates: `emu-virtio`, `emu-input`, `emu-audio`.
 
 ## 4. Clean-Room & Legal Boundaries
 

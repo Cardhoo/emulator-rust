@@ -1,0 +1,12 @@
+[package]
+name = "emu-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Minimal immediate-mode performance overlay for emulator-rust"
+
+[dependencies]
+egui.workspace = true

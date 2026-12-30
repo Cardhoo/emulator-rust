@@ -159,4 +159,8 @@ impl AdbClient {
     pub async fn screencap_png(&mut self) -> Result<Vec<u8>, AdbError> {
         self.open_stream("exec:screencap -p").await
     }
+
+    pub async fn screencap_raw(&mut self) -> Result<Vec<u8>, AdbError> {
+        self.open_stream("exec:screencap").await
+    }
 }

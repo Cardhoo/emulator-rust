@@ -1,0 +1,22 @@
+[package]
+name = "emu-gfx"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Low-latency winit + wgpu framebuffer presenter and frame ingestion pipeline"
+
+[dependencies]
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+emu-adb.workspace = true
+emu-ui.workspace = true
+pollster.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+wgpu.workspace = true
+winit.workspace = true

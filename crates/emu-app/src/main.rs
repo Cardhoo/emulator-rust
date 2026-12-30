@@ -1,10 +1,16 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use emu_adb::AdbClient;
 use emu_core::{HypervisorBackendKind, InstanceConfig};
+use emu_gfx::{
+    run_preview_window, spawn_adb_screencap_source, spawn_raw_tcp_source, spawn_synthetic_source,
+    FrameRingBuffer, PresentModePref, PreviewConfig,
+};
 use emu_vmm::{probe_host, InstanceController, QemuBackend};
 use tracing::{error, info};
 
@@ -17,6 +23,30 @@ use tracing::{error, info};
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum PreviewSourceArg {
+    Synthetic,
+    Tcp,
+    Adb,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum PresentModeArg {
+    Mailbox,
+    Immediate,
+    Fifo,
+}
+
+impl From<PresentModeArg> for PresentModePref {
+    fn from(arg: PresentModeArg) -> Self {
+        match arg {
+            PresentModeArg::Mailbox => PresentModePref::Mailbox,
+            PresentModeArg::Immediate => PresentModePref::Immediate,
+            PresentModeArg::Fifo => PresentModePref::Fifo,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -39,6 +69,33 @@ enum Command {
 
     /// Launch a configured AOSP x86_64 guest instance
     Run { path: PathBuf },
+
+    /// Open the low-latency wgpu framebuffer preview window
+    Preview {
+        #[arg(long, value_enum, default_value_t = PreviewSourceArg::Synthetic)]
+        source: PreviewSourceArg,
+
+        #[arg(long, default_value = "127.0.0.1:5566")]
+        addr: String,
+
+        #[arg(long, default_value_t = 1280)]
+        width: u32,
+
+        #[arg(long, default_value_t = 720)]
+        height: u32,
+
+        #[arg(long, default_value_t = 120)]
+        fps: u32,
+
+        #[arg(long, value_enum, default_value_t = PresentModeArg::Mailbox)]
+        present_mode: PresentModeArg,
+
+        #[arg(long)]
+        no_overlay: bool,
+
+        #[arg(long)]
+        max_frames: Option<u64>,
+    },
 
     /// Run a shell command against an ADB TCP endpoint
     AdbShell {
@@ -63,25 +120,35 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+                .unwrap_or_else(|_| {
+                    tracing_subscriber::EnvFilter::new("info,wgpu_core=warn,wgpu_hal=warn,naga=warn")
+                }),
         )
         .with_target(false)
         .init();
 
     let cli = Cli::parse();
-    if let Err(err) = dispatch(cli).await {
+    if let Err(err) = dispatch(cli) {
         error!("{err}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-async fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+fn run_async<F: std::future::Future<Output = Result<(), Box<dyn std::error::Error>>>>(
+    fut: F,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(fut)
+}
+
+fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Command::Probe => {
             let caps = probe_host();
@@ -117,7 +184,7 @@ async fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 cfg.adb_port
             );
         }
-        Command::Run { path } => {
+        Command::Run { path } => run_async(async move {
             let cfg = InstanceConfig::from_toml_file(&path)?;
             if cfg.hypervisor.backend != HypervisorBackendKind::Qemu {
                 return Err(
@@ -141,23 +208,75 @@ async fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             tokio::signal::ctrl_c().await?;
             info!("shutting down instance");
             controller.stop().await?;
+            Ok(())
+        })?,
+        Command::Preview {
+            source,
+            addr,
+            width,
+            height,
+            fps,
+            present_mode,
+            no_overlay,
+            max_frames,
+        } => {
+            let ring = FrameRingBuffer::new(3);
+            let stop = Arc::new(AtomicBool::new(false));
+            let (source_label, worker) = match source {
+                PreviewSourceArg::Synthetic => (
+                    "synthetic".to_owned(),
+                    spawn_synthetic_source(
+                        width,
+                        height,
+                        fps,
+                        ring.clone(),
+                        Arc::clone(&stop),
+                    ),
+                ),
+                PreviewSourceArg::Tcp => (
+                    format!("tcp:{addr}"),
+                    spawn_raw_tcp_source(addr, ring.clone(), Arc::clone(&stop)),
+                ),
+                PreviewSourceArg::Adb => (
+                    format!("adb:{addr}"),
+                    spawn_adb_screencap_source(addr, fps, ring.clone(), Arc::clone(&stop)),
+                ),
+            };
+
+            let preview_cfg = PreviewConfig {
+                title: format!("emulator-rust [{source_label}]"),
+                width,
+                height,
+                present_mode: present_mode.into(),
+                show_overlay: !no_overlay,
+                source_label,
+                max_frames,
+            };
+
+            let res = run_preview_window(preview_cfg, ring, Arc::clone(&stop));
+            stop.store(true, Ordering::Relaxed);
+            let _ = worker.join();
+            res?;
         }
-        Command::AdbShell { addr, command } => {
+        Command::AdbShell { addr, command } => run_async(async move {
             let mut client = AdbClient::connect(&addr).await?;
             let out = client.shell(&command).await?;
             print!("{out}");
-        }
-        Command::AdbGetprop { addr, property } => {
+            Ok(())
+        })?,
+        Command::AdbGetprop { addr, property } => run_async(async move {
             let mut client = AdbClient::connect(&addr).await?;
             let val = client.getprop(&property).await?;
             println!("{val}");
-        }
-        Command::AdbScreencap { addr, output } => {
+            Ok(())
+        })?,
+        Command::AdbScreencap { addr, output } => run_async(async move {
             let mut client = AdbClient::connect(&addr).await?;
             let png = client.screencap_png().await?;
             fs::write(&output, &png)?;
             println!("Saved {} bytes to {}", png.len(), output.display());
-        }
+            Ok(())
+        })?,
     }
     Ok(())
 }
