@@ -100,6 +100,10 @@ flowchart LR
 - `emu-vmm::avd` (`AvdBackend`) discovers locally installed Android SDKs and AVDs, launching the official AOSP/gfxstream emulator with lean flags (`-gpu host`, `-no-boot-anim`, `-no-snapshot-save`, `-no-metrics`).
 - `emu-adb` implements the ADB `sync:` wire protocol (`SEND` / `DATA` / `DONE` / `OKAY`) for pure-Rust APK upload and installation (`install_apk`), launcher execution (`launch_package`), and touch input fallback (`input_tap` / `input_swipe`).
 
+### 2.12 Authenticated ADB Server Client & Display Scaling (Milestone 9)
+- `emu-adb::server` (`AdbServerClient`) implements the standard 4-hex-prefixed smart-socket protocol (`127.0.0.1:5037`) so authenticated Play Store AVDs and USB/Wi-Fi devices work seamlessly with automatic fallback when direct TCP `adbd` requests `A_AUTH`.
+- `AvdBackend` passes `-dpi-device` and `-prop qemu.sf.lcd_density` alongside `-skin <width>x<height>` to avoid oversized mobile density on landscape desktop displays.
+
 ## 3. Workspace Layout
 
 ```text

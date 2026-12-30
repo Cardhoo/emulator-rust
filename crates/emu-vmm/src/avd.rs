@@ -122,6 +122,10 @@ pub fn build_avd_args(config: &InstanceConfig) -> Result<Vec<String>, VmError> {
         gpu.to_owned(),
         "-skin".to_owned(),
         format!("{}x{}", config.width, config.height),
+        "-dpi-device".to_owned(),
+        config.dpi.to_string(),
+        "-prop".to_owned(),
+        format!("qemu.sf.lcd_density={}", config.dpi),
         "-no-boot-anim".to_owned(),
         "-no-snapshot-save".to_owned(),
         "-no-metrics".to_owned(),
@@ -231,6 +235,10 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-avd", "Test_AVD"]));
         assert!(args.windows(2).any(|w| w == ["-port", "5554"]));
         assert!(args.windows(2).any(|w| w == ["-gpu", "host"]));
+        assert!(args.windows(2).any(|w| w == ["-dpi-device", "240"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["-prop", "qemu.sf.lcd_density=240"]));
         assert!(args.windows(2).any(|w| w == ["-memory", "4096"]));
         assert!(args.contains(&"-no-metrics".to_owned()));
         assert!(args.contains(&"-no-boot-anim".to_owned()));

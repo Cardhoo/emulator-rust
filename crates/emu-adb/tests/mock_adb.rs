@@ -167,3 +167,51 @@ async fn mock_adb_sync_push_install_and_launch() {
     let _ = std::fs::remove_file(&tmp);
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn mock_adb_server_lists_devices_and_runs_shell() {
+    use emu_adb::AdbServerClient;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        // 1. host:devices
+        let (mut s1, _) = listener.accept().await.unwrap();
+        let mut hdr = [0u8; 4];
+        s1.read_exact(&mut hdr).await.unwrap();
+        let len = usize::from_str_radix(std::str::from_utf8(&hdr).unwrap(), 16).unwrap();
+        let mut cmd = vec![0u8; len];
+        s1.read_exact(&mut cmd).await.unwrap();
+        assert_eq!(&cmd, b"host:devices");
+        let list = "emulator-5554\tdevice\n";
+        let reply = format!("OKAY{:04x}{list}", list.len());
+        s1.write_all(reply.as_bytes()).await.unwrap();
+
+        // 2. host:transport-any + shell:getprop ro.build.version.release
+        let (mut s2, _) = listener.accept().await.unwrap();
+        for expected in [
+            "host:transport-any",
+            "shell:getprop ro.build.version.release",
+        ] {
+            let mut h = [0u8; 4];
+            s2.read_exact(&mut h).await.unwrap();
+            let l = usize::from_str_radix(std::str::from_utf8(&h).unwrap(), 16).unwrap();
+            let mut c = vec![0u8; l];
+            s2.read_exact(&mut c).await.unwrap();
+            assert_eq!(std::str::from_utf8(&c).unwrap(), expected);
+            s2.write_all(b"OKAY").await.unwrap();
+        }
+        s2.write_all(b"17\n").await.unwrap();
+    });
+
+    let client = AdbServerClient::new(addr.to_string()).with_timeout(Duration::from_secs(3));
+    let devices = client.list_devices().await.unwrap();
+    assert_eq!(devices, vec![("emulator-5554".to_owned(), "device".to_owned())]);
+
+    let ver = client.getprop(None, "ro.build.version.release").await.unwrap();
+    assert_eq!(ver, "17");
+
+    server.await.unwrap();
+}

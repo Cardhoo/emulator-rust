@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use emu_adb::AdbClient;
+use emu_adb::{AdbClient, AdbError, AdbServerClient};
 use emu_audio::{
     list_output_devices, spawn_tcp_audio_source, spawn_test_tone_source, AudioControl, AudioOutput,
     AudioRingBuffer, PcmFormat,
@@ -233,6 +233,21 @@ enum Command {
         addr: String,
         x: u32,
         y: u32,
+    },
+
+    /// List authenticated devices reported by the host ADB server (127.0.0.1:5037)
+    AdbDevices,
+
+    /// Set guest display size and DPI live via ADB (e.g. 1600x900 @ 240dpi)
+    AdbDisplay {
+        #[arg(long, default_value = "127.0.0.1:5555")]
+        addr: String,
+        #[arg(long)]
+        width: u32,
+        #[arg(long)]
+        height: u32,
+        #[arg(long)]
+        dpi: u32,
     },
 
     /// Detect local Android SDK, emulator binary, and configured AVDs
@@ -633,40 +648,104 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             res?;
         }
         Command::AdbShell { addr, command } => run_async(async move {
-            let mut client = AdbClient::connect(&addr).await?;
-            let out = client.shell(&command).await?;
+            let out = match AdbClient::connect(&addr).await {
+                Ok(mut client) => client.shell(&command).await?,
+                Err(AdbError::AuthRequired) => {
+                    AdbServerClient::default().shell(None, &command).await?
+                }
+                Err(err) => return Err(err.into()),
+            };
             print!("{out}");
             Ok(())
         })?,
         Command::AdbGetprop { addr, property } => run_async(async move {
-            let mut client = AdbClient::connect(&addr).await?;
-            let val = client.getprop(&property).await?;
+            let val = match AdbClient::connect(&addr).await {
+                Ok(mut client) => client.getprop(&property).await?,
+                Err(AdbError::AuthRequired) => {
+                    AdbServerClient::default().getprop(None, &property).await?
+                }
+                Err(err) => return Err(err.into()),
+            };
             println!("{val}");
             Ok(())
         })?,
         Command::AdbScreencap { addr, output } => run_async(async move {
-            let mut client = AdbClient::connect(&addr).await?;
-            let png = client.screencap_png().await?;
+            let png = match AdbClient::connect(&addr).await {
+                Ok(mut client) => client.screencap_png().await?,
+                Err(AdbError::AuthRequired) => {
+                    AdbServerClient::default().screencap_png(None).await?
+                }
+                Err(err) => return Err(err.into()),
+            };
             fs::write(&output, &png)?;
             println!("Saved {} bytes to {}", png.len(), output.display());
             Ok(())
         })?,
         Command::AdbInstall { addr, apk } => run_async(async move {
-            let mut client = AdbClient::connect(&addr).await?;
-            let result = client.install_apk(&apk).await?;
+            let result = match AdbClient::connect(&addr).await {
+                Ok(mut client) => client.install_apk(&apk).await?,
+                Err(AdbError::AuthRequired) => {
+                    AdbServerClient::default().install_apk(None, &apk).await?
+                }
+                Err(err) => return Err(err.into()),
+            };
             println!("{result}");
             Ok(())
         })?,
         Command::AdbLaunch { addr, package } => run_async(async move {
-            let mut client = AdbClient::connect(&addr).await?;
-            let result = client.launch_package(&package).await?;
+            let result = match AdbClient::connect(&addr).await {
+                Ok(mut client) => client.launch_package(&package).await?,
+                Err(AdbError::AuthRequired) => {
+                    AdbServerClient::default()
+                        .launch_package(None, &package)
+                        .await?
+                }
+                Err(err) => return Err(err.into()),
+            };
             println!("{result}");
             Ok(())
         })?,
         Command::AdbTap { addr, x, y } => run_async(async move {
-            let mut client = AdbClient::connect(&addr).await?;
-            client.input_tap(x, y).await?;
+            match AdbClient::connect(&addr).await {
+                Ok(mut client) => client.input_tap(x, y).await?,
+                Err(AdbError::AuthRequired) => {
+                    AdbServerClient::default().input_tap(None, x, y).await?
+                }
+                Err(err) => return Err(err.into()),
+            };
             println!("Tapped ({x}, {y})");
+            Ok(())
+        })?,
+        Command::AdbDevices => run_async(async move {
+            let devices = AdbServerClient::default().list_devices().await?;
+            if devices.is_empty() {
+                println!("No devices reported by ADB server.");
+            } else {
+                for (serial, state) in devices {
+                    println!("{serial}\t{state}");
+                }
+            }
+            Ok(())
+        })?,
+        Command::AdbDisplay {
+            addr,
+            width,
+            height,
+            dpi,
+        } => run_async(async move {
+            match AdbClient::connect(&addr).await {
+                Ok(mut client) => {
+                    let _ = client.shell(&format!("wm size {width}x{height}")).await?;
+                    let _ = client.shell(&format!("wm density {dpi}")).await?;
+                }
+                Err(AdbError::AuthRequired) => {
+                    AdbServerClient::default()
+                        .set_display(None, width, height, dpi)
+                        .await?;
+                }
+                Err(err) => return Err(err.into()),
+            }
+            println!("Display updated to {width}x{height} @ {dpi}dpi");
             Ok(())
         })?,
         Command::AvdList => {
