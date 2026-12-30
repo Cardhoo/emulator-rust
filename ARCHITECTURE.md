@@ -96,6 +96,10 @@ flowchart LR
 ### 2.10 Unified Session Runner (Milestone 7)
 - `emu-app session` coordinates `InstanceController` (`emu-vmm`), video ingestion (`EFR1` / synthetic / ADB fallback), live `KeymapEngine` + `TcpVirtioInputSink` (`EIN1`), host audio output (`EAU1` + `AudioControl` mute/volume in the sidebar via `F5`), and coordinated shutdown on window close.
 
+### 2.11 Official AOSP / Android SDK Backend & APK Management (Milestone 8)
+- `emu-vmm::avd` (`AvdBackend`) discovers locally installed Android SDKs and AVDs, launching the official AOSP/gfxstream emulator with lean flags (`-gpu host`, `-no-boot-anim`, `-no-snapshot-save`, `-no-metrics`).
+- `emu-adb` implements the ADB `sync:` wire protocol (`SEND` / `DATA` / `DONE` / `OKAY`) for pure-Rust APK upload and installation (`install_apk`), launcher execution (`launch_package`), and touch input fallback (`input_tap` / `input_swipe`).
+
 ## 3. Workspace Layout
 
 ```text

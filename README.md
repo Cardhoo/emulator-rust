@@ -59,6 +59,13 @@ cargo run -p emu-app -- run instance.toml
 # Build optimized release binary
 cargo build --release -p emu-app
 
+# Detect local Android SDK and configured AVDs
+cargo run --release -p emu-app -- avd-list
+
+# Install and launch an APK on a running Android guest via pure-Rust ADB
+cargo run --release -p emu-app -- adb-install --addr 127.0.0.1:5555 path/to/app.apk
+cargo run --release -p emu-app -- adb-launch --addr 127.0.0.1:5555 com.example.app
+
 # Start a unified session (VM + video + input + audio + sidebar)
 cargo run --release -p emu-app -- session configs/default-instance.toml --keymap configs/default-keymap.toml --sidebar
 # (add --no-vm to test host UI/input/audio without booting QEMU, or --frame-addr / --input-addr / --audio-addr)
@@ -109,6 +116,7 @@ Measured on Windows `x86_64` (8 logical CPUs, 16 GiB RAM, NVIDIA GeForce GTX 165
 - **Milestone 5 (Done):** VirtIO 1.2 input wire codec, bounded event queue, and non-blocking `EIN1` TCP sink (`emu-virtio`); live `winit` keyboard/mouse bridge with letterboxed viewport normalization, `KeymapEngine` integration, and translucent multi-touch indicators inside `emu-gfx` / `emu-ui`.
 - **Milestone 6 (Done):** Low-latency PCM audio subsystem (`emu-audio`) with lock-free mute/volume controls, non-blocking `try_lock` ring buffer, `EAU1` TCP audio framing, `cpal` host output, and CLI commands (`audio-devices`, `audio-test`).
 - **Milestone 7 (Done):** Unified `session` runner tying together `InstanceController`, `EFR1` video, `EIN1` input, `EAU1` audio, live `F5` mute / `0..=200%` volume slider controls in the `egui` sidebar, and clean coordinated shutdown.
+- **Milestone 8 (Done):** Official Android SDK / AOSP (`gfxstream`) `AvdBackend` with auto-detection (`avd-list`, `-gpu host`, `-no-metrics`, `-no-boot-anim`), pure-Rust ADB `sync:` file push, `adb-install`, `adb-launch`, and `adb-tap` commands.
 
 ## Disclaimer
 

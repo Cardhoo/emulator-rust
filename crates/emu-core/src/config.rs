@@ -23,6 +23,7 @@ pub enum Abi {
 pub enum HypervisorBackendKind {
     #[default]
     Qemu,
+    Avd,
     NativeWhpx,
 }
 
@@ -36,6 +37,18 @@ pub struct HypervisorConfig {
 
     #[serde(default)]
     pub qemu_binary: Option<PathBuf>,
+
+    #[serde(default)]
+    pub emulator_binary: Option<PathBuf>,
+
+    #[serde(default)]
+    pub avd_name: Option<String>,
+
+    #[serde(default)]
+    pub gpu_mode: Option<String>,
+
+    #[serde(default)]
+    pub no_window: bool,
 
     #[serde(default)]
     pub kernel_path: Option<PathBuf>,
@@ -62,6 +75,10 @@ impl Default for HypervisorConfig {
             backend: HypervisorBackendKind::Qemu,
             prefer_whpx: true,
             qemu_binary: None,
+            emulator_binary: None,
+            avd_name: None,
+            gpu_mode: None,
+            no_window: false,
             kernel_path: None,
             initrd_path: None,
             system_image: None,

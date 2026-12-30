@@ -20,7 +20,10 @@ use emu_gfx::{
 use emu_input::{
     encode_virtio_touch, HostInputEvent, KeymapEngine, KeymapProfile, RecordingSink,
 };
-use emu_vmm::{probe_host, InstanceController, QemuBackend};
+use emu_vmm::{
+    detect_android_sdk, find_emulator_binary, list_avds, probe_host, AvdBackend,
+    InstanceController, QemuBackend,
+};
 use tracing::{error, info};
 
 #[derive(Debug, Parser)]
@@ -210,6 +213,31 @@ enum Command {
         output: PathBuf,
     },
 
+    /// Push and install an APK on an Android guest via ADB TCP
+    AdbInstall {
+        #[arg(long, default_value = "127.0.0.1:5555")]
+        addr: String,
+        apk: PathBuf,
+    },
+
+    /// Launch an installed Android app package via ADB TCP
+    AdbLaunch {
+        #[arg(long, default_value = "127.0.0.1:5555")]
+        addr: String,
+        package: String,
+    },
+
+    /// Inject a touch tap event via ADB TCP
+    AdbTap {
+        #[arg(long, default_value = "127.0.0.1:5555")]
+        addr: String,
+        x: u32,
+        y: u32,
+    },
+
+    /// Detect local Android SDK, emulator binary, and configured AVDs
+    AvdList,
+
     /// Validate a TOML keymapping profile
     KeymapValidate { path: PathBuf },
 
@@ -279,6 +307,10 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("Available RAM:  {avail} MiB");
             }
             println!("WHPX Status:    {}", caps.whpx);
+            let sdk = detect_android_sdk();
+            let avds = list_avds();
+            println!("Android SDK:    {}", if sdk.is_some() { "detected" } else { "not found" });
+            println!("AVDs Found:     {}", avds.len());
         }
         Command::InitConfig { path } => {
             let cfg = InstanceConfig::default();
@@ -309,28 +341,48 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 info!(cores = ?cores, mask = format!("0x{mask:X}"), "process CPU affinity applied");
             }
             let cfg = InstanceConfig::from_toml_file(&path)?;
-            if cfg.hypervisor.backend != HypervisorBackendKind::Qemu {
-                return Err(
-                    "native WHPX backend is not implemented yet; set hypervisor.backend = \"qemu\""
-                        .into(),
-                );
+            match cfg.hypervisor.backend {
+                HypervisorBackendKind::Qemu => {
+                    let mut controller = InstanceController::new(cfg, QemuBackend::new())?;
+                    controller.start().await?;
+                    info!(
+                        backend = controller.backend_name(),
+                        pid = ?controller.pid(),
+                        boot_ms = controller
+                            .metrics()
+                            .vm_boot_duration()
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0),
+                        "instance started; press Ctrl+C to stop"
+                    );
+                    tokio::signal::ctrl_c().await?;
+                    info!("shutting down instance");
+                    controller.stop().await?;
+                }
+                HypervisorBackendKind::Avd => {
+                    let mut controller = InstanceController::new(cfg, AvdBackend::new())?;
+                    controller.start().await?;
+                    info!(
+                        backend = controller.backend_name(),
+                        pid = ?controller.pid(),
+                        boot_ms = controller
+                            .metrics()
+                            .vm_boot_duration()
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0),
+                        "AVD instance started; press Ctrl+C to stop"
+                    );
+                    tokio::signal::ctrl_c().await?;
+                    info!("shutting down AVD instance");
+                    controller.stop().await?;
+                }
+                HypervisorBackendKind::NativeWhpx => {
+                    return Err(
+                        "native WHPX backend is not implemented yet; set hypervisor.backend = \"qemu\" or \"avd\""
+                            .into(),
+                    );
+                }
             }
-            let mut controller = InstanceController::new(cfg, QemuBackend::new())?;
-            controller.start().await?;
-            info!(
-                backend = controller.backend_name(),
-                pid = ?controller.pid(),
-                boot_ms = controller
-                    .metrics()
-                    .vm_boot_duration()
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0),
-                "instance started; press Ctrl+C to stop"
-            );
-
-            tokio::signal::ctrl_c().await?;
-            info!("shutting down instance");
-            controller.stop().await?;
             Ok(())
         })?,
         Command::Preview {
@@ -450,9 +502,9 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let vm_thread = if no_vm {
                 None
             } else {
-                if cfg.hypervisor.backend != HypervisorBackendKind::Qemu {
+                if cfg.hypervisor.backend == HypervisorBackendKind::NativeWhpx {
                     return Err(
-                        "native WHPX backend is not implemented yet; set hypervisor.backend = \"qemu\""
+                        "native WHPX backend is not implemented yet; set hypervisor.backend = \"qemu\" or \"avd\""
                             .into(),
                     );
                 }
@@ -473,27 +525,49 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             }
                         };
                         rt.block_on(async move {
-                            let mut controller = match InstanceController::new(vm_cfg, QemuBackend::new()) {
-                                Ok(c) => c,
-                                Err(err) => {
-                                    error!("invalid VM controller config: {err}");
-                                    return;
+                            match vm_cfg.hypervisor.backend {
+                                HypervisorBackendKind::Qemu => {
+                                    let mut controller =
+                                        match InstanceController::new(vm_cfg, QemuBackend::new()) {
+                                            Ok(c) => c,
+                                            Err(err) => {
+                                                error!("invalid VM controller config: {err}");
+                                                return;
+                                            }
+                                        };
+                                    if let Err(err) = controller.start().await {
+                                        error!("failed to launch VM guest: {err}");
+                                        return;
+                                    }
+                                    info!(backend = controller.backend_name(), pid = ?controller.pid(), "session VM started");
+                                    while !vm_stop.load(Ordering::Relaxed) {
+                                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                                    }
+                                    let _ = controller.stop().await;
+                                    info!("session VM stopped");
                                 }
-                            };
-                            if let Err(err) = controller.start().await {
-                                error!("failed to launch VM guest: {err}");
-                                return;
+                                HypervisorBackendKind::Avd => {
+                                    let mut controller =
+                                        match InstanceController::new(vm_cfg, AvdBackend::new()) {
+                                            Ok(c) => c,
+                                            Err(err) => {
+                                                error!("invalid AVD controller config: {err}");
+                                                return;
+                                            }
+                                        };
+                                    if let Err(err) = controller.start().await {
+                                        error!("failed to launch AVD emulator: {err}");
+                                        return;
+                                    }
+                                    info!(backend = controller.backend_name(), pid = ?controller.pid(), "session AVD started");
+                                    while !vm_stop.load(Ordering::Relaxed) {
+                                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                                    }
+                                    let _ = controller.stop().await;
+                                    info!("session AVD stopped");
+                                }
+                                HypervisorBackendKind::NativeWhpx => {}
                             }
-                            info!(
-                                backend = controller.backend_name(),
-                                pid = ?controller.pid(),
-                                "session VM started"
-                            );
-                            while !vm_stop.load(Ordering::Relaxed) {
-                                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                            }
-                            let _ = controller.stop().await;
-                            info!("session VM stopped");
                         });
                     })?)
             };
@@ -577,6 +651,50 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("Saved {} bytes to {}", png.len(), output.display());
             Ok(())
         })?,
+        Command::AdbInstall { addr, apk } => run_async(async move {
+            let mut client = AdbClient::connect(&addr).await?;
+            let result = client.install_apk(&apk).await?;
+            println!("{result}");
+            Ok(())
+        })?,
+        Command::AdbLaunch { addr, package } => run_async(async move {
+            let mut client = AdbClient::connect(&addr).await?;
+            let result = client.launch_package(&package).await?;
+            println!("{result}");
+            Ok(())
+        })?,
+        Command::AdbTap { addr, x, y } => run_async(async move {
+            let mut client = AdbClient::connect(&addr).await?;
+            client.input_tap(x, y).await?;
+            println!("Tapped ({x}, {y})");
+            Ok(())
+        })?,
+        Command::AvdList => {
+            let sdk = detect_android_sdk();
+            let emulator = find_emulator_binary(sdk.as_deref());
+            println!(
+                "Android SDK:      {}",
+                sdk.as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "not found".to_owned())
+            );
+            println!(
+                "Emulator Binary:  {}",
+                emulator
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "not found".to_owned())
+            );
+            let avds = list_avds();
+            if avds.is_empty() {
+                println!("AVDs:             (none found)");
+            } else {
+                println!("AVDs:");
+                for name in avds {
+                    println!("  - {name}");
+                }
+            }
+        }
         Command::KeymapValidate { path } => {
             let profile = KeymapProfile::from_toml_file(&path)?;
             println!(

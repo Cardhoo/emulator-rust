@@ -84,3 +84,86 @@ async fn mock_adb_reports_auth_required() {
 
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn mock_adb_sync_push_install_and_launch() {
+    use emu_adb::A_WRTE;
+    use std::io::Write;
+
+    let tmp = std::env::temp_dir().join("emu_adb_test_sample.apk");
+    {
+        let mut f = std::fs::File::create(&tmp).unwrap();
+        f.write_all(b"fake-apk-bytes").unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let _cnxn = AdbPacket::read_from(&mut sock).await.unwrap();
+        AdbPacket::cnxn("device::test")
+            .write_to(&mut sock)
+            .await
+            .unwrap();
+
+        // 1. sync: stream
+        let open_sync = AdbPacket::read_from(&mut sock).await.unwrap();
+        assert_eq!(open_sync.command, A_OPEN);
+        let lid = open_sync.arg0;
+        let rid = 200;
+        AdbPacket::okay(rid, lid).write_to(&mut sock).await.unwrap();
+
+        // SEND, DATA, DONE
+        let mut got_send = false;
+        let mut got_data = Vec::new();
+        for _ in 0..3 {
+            let wrte = AdbPacket::read_from(&mut sock).await.unwrap();
+            assert_eq!(wrte.command, A_WRTE);
+            if wrte.data.starts_with(b"SEND") {
+                got_send = true;
+            } else if wrte.data.starts_with(b"DATA") {
+                got_data.extend_from_slice(&wrte.data[8..]);
+            }
+            AdbPacket::okay(rid, lid).write_to(&mut sock).await.unwrap();
+        }
+        assert!(got_send);
+        assert_eq!(got_data, b"fake-apk-bytes");
+
+        let mut ok_reply = b"OKAY".to_vec();
+        ok_reply.extend_from_slice(&0u32.to_le_bytes());
+        AdbPacket::wrte(rid, lid, ok_reply)
+            .write_to(&mut sock)
+            .await
+            .unwrap();
+        let _ack = AdbPacket::read_from(&mut sock).await.unwrap();
+        let _clse = AdbPacket::read_from(&mut sock).await.unwrap();
+
+        // 2. pm install, rm -f, monkey launch
+        for resp in ["Success\n", "", "Events injected: 1\n"] {
+            let open = AdbPacket::read_from(&mut sock).await.unwrap();
+            let lid = open.arg0;
+            let rid = 201;
+            AdbPacket::okay(rid, lid).write_to(&mut sock).await.unwrap();
+            AdbPacket::wrte(rid, lid, resp.as_bytes().to_vec())
+                .write_to(&mut sock)
+                .await
+                .unwrap();
+            let _ack = AdbPacket::read_from(&mut sock).await.unwrap();
+            AdbPacket::clse(rid, lid).write_to(&mut sock).await.unwrap();
+            let _clse = AdbPacket::read_from(&mut sock).await.unwrap();
+        }
+    });
+
+    let mut client = AdbClient::connect_with_timeout(&addr.to_string(), Duration::from_secs(3))
+        .await
+        .unwrap();
+    let res = client.install_apk(&tmp).await.unwrap();
+    assert_eq!(res, "Success");
+
+    let launch = client.launch_package("com.example.demo").await.unwrap();
+    assert!(launch.contains("Events injected: 1"));
+
+    let _ = std::fs::remove_file(&tmp);
+    server.await.unwrap();
+}
