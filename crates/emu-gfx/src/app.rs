@@ -5,18 +5,62 @@ use std::time::Instant;
 use emu_core::{
     apply_current_thread_affinity, boost_current_thread_priority, process_rss_mb,
 };
-use emu_ui::{draw_control_sidebar, draw_perf_overlay, OverlayStats};
+use emu_input::{HostInputEvent, InputError, InputSink, KeymapEngine, TouchEvent};
+use emu_ui::{draw_control_sidebar, draw_perf_overlay, draw_touch_indicators, OverlayStats};
+use emu_virtio::TcpVirtioInputSink;
 use tracing::{error, info, warn};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::frame::{FrameMetrics, FrameRingBuffer};
+use crate::input_bridge::{guest_content_rect, map_keycode, map_mouse_button, normalize_pointer};
 use crate::renderer::{GpuPresenter, PresentModePref};
 use crate::source::GfxError;
+
+struct CountingNullSink {
+    sent: u64,
+}
+
+impl InputSink for CountingNullSink {
+    fn send(&mut self, _event: TouchEvent) -> Result<(), InputError> {
+        self.sent = self.sent.saturating_add(1);
+        Ok(())
+    }
+}
+
+enum ActiveInputSink {
+    Local(CountingNullSink),
+    Tcp(TcpVirtioInputSink),
+}
+
+impl ActiveInputSink {
+    fn sent_count(&self) -> u64 {
+        match self {
+            Self::Local(s) => s.sent,
+            Self::Tcp(s) => s.stats().0,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Local(_) => "local",
+            Self::Tcp(_) => "tcp:EIN1",
+        }
+    }
+}
+
+impl InputSink for ActiveInputSink {
+    fn send(&mut self, event: TouchEvent) -> Result<(), InputError> {
+        match self {
+            Self::Local(s) => s.send(event),
+            Self::Tcp(s) => s.send(event),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct PreviewConfig {
@@ -31,6 +75,8 @@ pub struct PreviewConfig {
     pub target_fps: Arc<AtomicU32>,
     pub pin_cores: Option<Vec<usize>>,
     pub high_priority: bool,
+    pub keymap_engine: Option<KeymapEngine>,
+    pub input_tcp_addr: Option<String>,
 }
 
 impl Default for PreviewConfig {
@@ -47,6 +93,8 @@ impl Default for PreviewConfig {
             target_fps: Arc::new(AtomicU32::new(120)),
             pin_cores: None,
             high_priority: false,
+            keymap_engine: None,
+            input_tcp_addr: None,
         }
     }
 }
@@ -64,10 +112,30 @@ struct PreviewApp {
     rendered_frames: u64,
     show_overlay: bool,
     show_sidebar: bool,
-    game_mode: bool,
+    fallback_game_mode: bool,
     cached_rss_mb: Option<f32>,
     pinned_label: Option<String>,
+    keymap: Option<KeymapEngine>,
+    input_sink: ActiveInputSink,
+    last_cursor: (f32, f32),
     init_error: Option<GfxError>,
+}
+
+impl PreviewApp {
+    fn is_game_mode(&self) -> bool {
+        self.keymap
+            .as_ref()
+            .map(KeymapEngine::is_game_mode)
+            .unwrap_or(self.fallback_game_mode)
+    }
+
+    fn process_input(&mut self, event: HostInputEvent) {
+        if let Some(engine) = self.keymap.as_mut() {
+            if let Err(err) = engine.process(&event, &mut self.input_sink) {
+                warn!(error = %err, "input dispatch error");
+            }
+        }
+    }
 }
 
 impl ApplicationHandler for PreviewApp {
@@ -104,6 +172,7 @@ impl ApplicationHandler for PreviewApp {
             backend = %presenter.backend_name,
             adapter = %presenter.adapter_name,
             present_mode = %presenter.active_present_mode,
+            input_sink = %self.input_sink.label(),
             "preview renderer initialized"
         );
 
@@ -123,9 +192,27 @@ impl ApplicationHandler for PreviewApp {
         self.cached_rss_mb = process_rss_mb();
     }
 
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            if self.is_game_mode() {
+                self.process_input(HostInputEvent::MouseMove {
+                    dx: dx as f32,
+                    dy: dy as f32,
+                });
+            }
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let mut egui_wants_pointer = false;
         if let (Some(egui_state), Some(window)) = (self.egui_state.as_mut(), self.window.as_ref()) {
             let _ = egui_state.on_window_event(window.as_ref(), &event);
+            egui_wants_pointer = self.egui_ctx.wants_pointer_input();
         }
 
         match event {
@@ -133,23 +220,81 @@ impl ApplicationHandler for PreviewApp {
                 self.stop_flag.store(true, Ordering::Relaxed);
                 event_loop.exit();
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            WindowEvent::KeyboardInput { event, .. } => {
+                let pressed = event.state == ElementState::Pressed;
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    match code {
-                        KeyCode::Escape => {
-                            self.stop_flag.store(true, Ordering::Relaxed);
-                            event_loop.exit();
+                    if pressed {
+                        match code {
+                            KeyCode::Escape => {
+                                self.stop_flag.store(true, Ordering::Relaxed);
+                                event_loop.exit();
+                                return;
+                            }
+                            KeyCode::F1 => {
+                                self.show_overlay = !self.show_overlay;
+                                return;
+                            }
+                            KeyCode::F4 => {
+                                self.show_sidebar = !self.show_sidebar;
+                                return;
+                            }
+                            KeyCode::F2 if self.keymap.is_none() => {
+                                self.fallback_game_mode = !self.fallback_game_mode;
+                                return;
+                            }
+                            _ => {}
                         }
-                        KeyCode::F1 => {
-                            self.show_overlay = !self.show_overlay;
+                    }
+                    if !event.repeat {
+                        if let Some(name) = map_keycode(code) {
+                            self.process_input(HostInputEvent::Key {
+                                code: name.to_owned(),
+                                pressed,
+                            });
                         }
-                        KeyCode::F2 => {
-                            self.game_mode = !self.game_mode;
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let (Some(window), Some(presenter)) =
+                    (self.window.as_ref(), self.presenter.as_ref())
+                {
+                    let scale = window.scale_factor() as f32;
+                    let lx = position.x as f32 / scale;
+                    let ly = position.y as f32 / scale;
+                    let size = window.inner_size();
+                    let lw = size.width as f32 / scale;
+                    let lh = size.height as f32 / scale;
+                    let (fw, fh) = presenter.frame_dimensions();
+                    if let Some((nx, ny)) = normalize_pointer(lx, ly, lw, lh, fw, fh) {
+                        self.last_cursor = (nx, ny);
+                        if !self.is_game_mode() && !egui_wants_pointer {
+                            self.process_input(HostInputEvent::PointerAbsolute {
+                                x: nx,
+                                y: ny,
+                                pressed: None,
+                            });
                         }
-                        KeyCode::F4 => {
-                            self.show_sidebar = !self.show_sidebar;
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if !egui_wants_pointer {
+                    let pressed = state == ElementState::Pressed;
+                    if self.is_game_mode() {
+                        if let Some(name) = map_mouse_button(button) {
+                            self.process_input(HostInputEvent::Key {
+                                code: name.to_owned(),
+                                pressed,
+                            });
                         }
-                        _ => {}
+                    } else if button == winit::event::MouseButton::Left {
+                        let (nx, ny) = self.last_cursor;
+                        self.process_input(HostInputEvent::PointerAbsolute {
+                            x: nx,
+                            y: ny,
+                            pressed: Some(pressed),
+                        });
                     }
                 }
             }
@@ -159,6 +304,7 @@ impl ApplicationHandler for PreviewApp {
                 }
             }
             WindowEvent::RedrawRequested => {
+                let game_mode = self.is_game_mode();
                 let (Some(window), Some(presenter), Some(egui_state)) = (
                     self.window.as_ref(),
                     self.presenter.as_mut(),
@@ -184,6 +330,20 @@ impl ApplicationHandler for PreviewApp {
 
                 let (_, dropped) = self.ring.stats();
                 let (fw, fh) = presenter.frame_dimensions();
+                let scale = window.scale_factor() as f32;
+                let size = window.inner_size();
+                let content_rect = guest_content_rect(
+                    size.width as f32 / scale,
+                    size.height as f32 / scale,
+                    fw,
+                    fh,
+                );
+                let active_touches = self
+                    .keymap
+                    .as_ref()
+                    .map(KeymapEngine::active_touches)
+                    .unwrap_or_default();
+
                 let stats = OverlayStats {
                     fps: self.metrics.avg_fps(),
                     frame_time_ms: self.metrics.last_ms(),
@@ -198,9 +358,13 @@ impl ApplicationHandler for PreviewApp {
                     dropped_frames: dropped,
                     rss_mb: self.cached_rss_mb,
                     target_fps: self.config.target_fps.load(Ordering::Relaxed),
-                    game_mode: self.game_mode,
+                    game_mode,
                     pinned_cores: self.pinned_label.clone(),
                     show_overlay: self.show_overlay,
+                    active_touches,
+                    input_events_sent: self.input_sink.sent_count(),
+                    input_sink_label: self.input_sink.label().to_owned(),
+                    content_rect: Some(content_rect),
                 };
 
                 let raw_input = egui_state.take_egui_input(window.as_ref());
@@ -208,6 +372,7 @@ impl ApplicationHandler for PreviewApp {
                 let show_sidebar = self.show_sidebar;
                 let mut sidebar_actions = None;
                 let full_output = self.egui_ctx.run(raw_input, |ctx| {
+                    draw_touch_indicators(ctx, &stats);
                     if show_overlay {
                         draw_perf_overlay(ctx, &stats);
                     }
@@ -223,7 +388,12 @@ impl ApplicationHandler for PreviewApp {
                         self.show_overlay = !self.show_overlay;
                     }
                     if actions.toggle_game_mode {
-                        self.game_mode = !self.game_mode;
+                        let next_mode = !game_mode;
+                        if let Some(engine) = self.keymap.as_mut() {
+                            let _ = engine.set_game_mode(next_mode, &mut self.input_sink);
+                        } else {
+                            self.fallback_game_mode = next_mode;
+                        }
                     }
                     if let Some(new_fps) = actions.new_target_fps {
                         self.config.target_fps.store(new_fps, Ordering::Relaxed);
@@ -279,7 +449,7 @@ impl ApplicationHandler for PreviewApp {
 }
 
 pub fn run_preview_window(
-    config: PreviewConfig,
+    mut config: PreviewConfig,
     ring: FrameRingBuffer,
     stop_flag: Arc<AtomicBool>,
 ) -> Result<(), GfxError> {
@@ -310,11 +480,18 @@ pub fn run_preview_window(
         }
     }
 
+    let input_sink = match config.input_tcp_addr.take() {
+        Some(addr) => ActiveInputSink::Tcp(TcpVirtioInputSink::spawn(addr, 512, 32_767, 32_767)),
+        None => ActiveInputSink::Local(CountingNullSink { sent: 0 }),
+    };
+
+    let keymap = config.keymap_engine.take();
+    let show_overlay = config.show_overlay;
+    let show_sidebar = config.show_sidebar;
+
     let event_loop = EventLoop::new().map_err(|e| GfxError::Window(e.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    let show_overlay = config.show_overlay;
-    let show_sidebar = config.show_sidebar;
     let mut app = PreviewApp {
         config,
         ring,
@@ -328,9 +505,12 @@ pub fn run_preview_window(
         rendered_frames: 0,
         show_overlay,
         show_sidebar,
-        game_mode: true,
+        fallback_game_mode: true,
         cached_rss_mb: None,
         pinned_label,
+        keymap,
+        input_sink,
+        last_cursor: (0.5, 0.5),
         init_error: None,
     };
 

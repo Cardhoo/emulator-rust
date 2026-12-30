@@ -24,10 +24,11 @@ crates/
 ├── emu-ui/     # Minimal immediate-mode egui performance overlay
 ├── emu-gfx/    # Low-latency winit + wgpu framebuffer presenter & frame ring buffer
 ├── emu-input/  # Gaming keymapping engine, multi-touch slots & virtio-input encoder
+├── emu-virtio/ # VirtIO 1.2 input event wire codec, bounded queue & EIN1 TCP sink
 └── emu-app/    # Minimal CLI entry point (probe, validate, run, preview, bench-input, adb)
 ```
 
-Planned crates for upcoming milestones: `emu-virtio` and `emu-audio` (`cpal`).
+Planned crates for upcoming milestones: `emu-audio` (`cpal`).
 
 ## Prerequisites
 
@@ -59,8 +60,9 @@ cargo run -p emu-app -- run instance.toml
 # Build optimized release binary
 cargo build --release -p emu-app
 
-# Open the low-latency wgpu framebuffer preview window (with optional sidebar, CPU pinning, and priority boost)
-cargo run --release -p emu-app -- preview --source synthetic --width 1280 --height 720 --fps 120 --sidebar --high-priority --pin-cores 0,1,2,3
+# Open the preview window with live keymapping, visual touch dots, sidebar, and optional EIN1 virtio-input stream
+cargo run --release -p emu-app -- preview --source synthetic --keymap configs/default-keymap.toml --sidebar --high-priority --pin-cores 0,1,2,3
+# (add --input-addr 127.0.0.1:5577 to stream VirtIO 1.2 input events over TCP)
 
 # Select a specific graphics backend when benchmarking (vulkan | dx12)
 WGPU_BACKEND=dx12 cargo run --release -p emu-app -- preview --source synthetic --max-frames 180
@@ -97,6 +99,7 @@ Measured on Windows `x86_64` (8 logical CPUs, 16 GiB RAM, NVIDIA GeForce GTX 165
 - **Milestone 2 (Done):** Minimal low-latency `winit` + `wgpu` framebuffer window (`emu-gfx`) with reusable latest-frame ring buffer, synthetic/TCP/ADB frame sources, and a single-pass `egui` performance overlay (`emu-ui`).
 - **Milestone 3 (Done):** Gaming keymapping and input injection engine (`emu-input`) with TOML profiles, 10-slot multi-touch allocator, diagonal-normalized WASD D-pad, auto-recentering FPS mouse aim, `virtio-input` multi-touch protocol B encoder, and latency benchmark CLI (`bench-input`).
 - **Milestone 4 (Done):** Windows CPU affinity/pinning and thread priority controls (`emu-core::perf`), live host RSS reporting, collapsible `egui` control sidebar (`F4`, live target FPS presets & mode toggle), `WGPU_BACKEND` override, lean release profile (`panic = "abort"`, thin LTO, stripped), and measured release benchmarks.
+- **Milestone 5 (Done):** VirtIO 1.2 input wire codec, bounded event queue, and non-blocking `EIN1` TCP sink (`emu-virtio`); live `winit` keyboard/mouse bridge with letterboxed viewport normalization, `KeymapEngine` integration, and translucent multi-touch indicators inside `emu-gfx` / `emu-ui`.
 
 ## Disclaimer
 

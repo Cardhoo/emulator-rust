@@ -115,6 +115,14 @@ enum Command {
         #[arg(long)]
         high_priority: bool,
 
+        /// Optional TOML keymapping profile for live keyboard/mouse capture
+        #[arg(long)]
+        keymap: Option<PathBuf>,
+
+        /// Optional EIN1 TCP virtio-input endpoint to forward touch events to
+        #[arg(long)]
+        input_addr: Option<String>,
+
         #[arg(long)]
         max_frames: Option<u64>,
     },
@@ -260,10 +268,19 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             sidebar,
             pin_cores,
             high_priority,
+            keymap,
+            input_addr,
             max_frames,
         } => {
             let parsed_cores = match pin_cores {
                 Some(spec) => Some(parse_core_list(&spec)?),
+                None => None,
+            };
+            let keymap_engine = match keymap {
+                Some(path) => {
+                    let profile = KeymapProfile::from_toml_file(&path)?;
+                    Some(KeymapEngine::new(profile)?)
+                }
                 None => None,
             };
             let target_fps = Arc::new(AtomicU32::new(fps.clamp(1, 240)));
@@ -302,6 +319,8 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 target_fps,
                 pin_cores: parsed_cores,
                 high_priority,
+                keymap_engine,
+                input_tcp_addr: input_addr,
             };
 
             let res = run_preview_window(preview_cfg, ring, Arc::clone(&stop));

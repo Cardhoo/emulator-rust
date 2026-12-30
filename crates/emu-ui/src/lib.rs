@@ -18,6 +18,10 @@ pub struct OverlayStats {
     pub game_mode: bool,
     pub pinned_cores: Option<String>,
     pub show_overlay: bool,
+    pub active_touches: Vec<(u8, f32, f32)>,
+    pub input_events_sent: u64,
+    pub input_sink_label: String,
+    pub content_rect: Option<[f32; 4]>,
 }
 
 impl Default for OverlayStats {
@@ -39,6 +43,10 @@ impl Default for OverlayStats {
             game_mode: true,
             pinned_cores: None,
             show_overlay: true,
+            active_touches: Vec::new(),
+            input_events_sent: 0,
+            input_sink_label: "local".to_owned(),
+            content_rect: None,
         }
     }
 }
@@ -149,6 +157,12 @@ pub fn draw_control_sidebar(ctx: &Context, stats: &OverlayStats) -> ControlActio
                 "Input: {}",
                 if stats.game_mode { "Game" } else { "Cursor" }
             ));
+            ui.monospace(format!("Sink: {}", stats.input_sink_label));
+            ui.monospace(format!(
+                "Touches: {}  Sent: {}",
+                stats.active_touches.len(),
+                stats.input_events_sent
+            ));
 
             ui.add_space(8.0_f32);
             ui.separator();
@@ -192,6 +206,44 @@ pub fn draw_control_sidebar(ctx: &Context, stats: &OverlayStats) -> ControlActio
         });
 
     actions
+}
+
+/// Renders translucent touch-point indicators over the active guest viewport.
+pub fn draw_touch_indicators(ctx: &Context, stats: &OverlayStats) {
+    if stats.active_touches.is_empty() {
+        return;
+    }
+    let rect = match stats.content_rect {
+        Some([x, y, w, h]) => egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)),
+        None => ctx.screen_rect(),
+    };
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new("touch_indicators"),
+    ));
+    for &(slot, nx, ny) in &stats.active_touches {
+        let pos = egui::pos2(
+            rect.left() + nx.clamp(0.0, 1.0) * rect.width(),
+            rect.top() + ny.clamp(0.0, 1.0) * rect.height(),
+        );
+        painter.circle_filled(
+            pos,
+            14.0_f32,
+            Color32::from_rgba_unmultiplied(110, 225, 175, 70),
+        );
+        painter.circle_stroke(
+            pos,
+            14.0_f32,
+            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(150, 245, 200, 210)),
+        );
+        painter.text(
+            pos,
+            Align2::CENTER_CENTER,
+            format!("{slot}"),
+            egui::FontId::monospace(10.0_f32),
+            Color32::WHITE,
+        );
+    }
 }
 
 #[cfg(test)]

@@ -82,6 +82,11 @@ flowchart LR
 - `emu-gfx` honors `WGPU_BACKEND` via `wgpu::util::backend_bits_from_env()` for reproducible backend benchmarking (e.g., `dx12` vs `vulkan`).
 - Release profile uses `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`, and `panic = "abort"`.
 
+### 2.8 VirtIO Input Transport & Live Host Bridge (`emu-virtio`, Milestone 5)
+- Exact 8-byte VirtIO 1.2 `virtio_input_event` wire codec (`encode_input_event` / `decode_input_event`), multi-touch axis descriptor (`VirtioInputConfig`), and bounded drop-counting queue (`VirtioEventQueue`).
+- Non-blocking `TcpVirtioInputSink` streaming framed `EIN1` batches on a dedicated writer thread so network backpressure never stalls frame pacing.
+- `emu-gfx::input_bridge` maps `winit` keys, buttons, raw mouse deltas, and letterboxed pointer coordinates directly into `KeymapEngine`, with translucent touch-point indicators rendered inside the same `wgpu` pass.
+
 ## 3. Workspace Layout
 
 ```text
@@ -100,10 +105,11 @@ emulator-rust/
     ├── emu-ui/                 # Minimal immediate-mode egui performance overlay
     ├── emu-gfx/                # Low-latency winit + wgpu presenter & frame ring buffer
     ├── emu-input/              # Gaming keymapping engine & virtio-input encoder
+    ├── emu-virtio/             # VirtIO 1.2 input wire codec, queue & EIN1 TCP sink
     └── emu-app/                # Lean CLI entry point
 ```
 
-Planned crates: `emu-virtio`, `emu-audio`.
+Planned crates: `emu-audio`.
 
 ## 4. Clean-Room & Legal Boundaries
 

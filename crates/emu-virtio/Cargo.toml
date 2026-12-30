@@ -1,0 +1,14 @@
+[package]
+name = "emu-virtio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "VirtIO 1.2 input event wire codec, bounded event queue, and multi-touch descriptor"
+
+[dependencies]
+emu-input.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

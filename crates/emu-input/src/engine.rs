@@ -31,6 +31,7 @@ pub struct KeymapEngine {
     profile: KeymapProfile,
     game_mode: bool,
     slot_used: [bool; MAX_TOUCH_SLOTS],
+    slot_pos: [(f32, f32); MAX_TOUCH_SLOTS],
     tap_slots: Vec<Option<u8>>,
     dpads: Vec<DpadRuntime>,
     aims: Vec<AimRuntime>,
@@ -78,6 +79,7 @@ impl KeymapEngine {
             profile,
             game_mode: true,
             slot_used: [false; MAX_TOUCH_SLOTS],
+            slot_pos: [(0.0, 0.0); MAX_TOUCH_SLOTS],
             tap_slots,
             dpads,
             aims,
@@ -96,6 +98,28 @@ impl KeymapEngine {
 
     pub fn active_slot_count(&self) -> usize {
         self.slot_used.iter().filter(|&&used| used).count()
+    }
+
+    pub fn active_touches(&self) -> Vec<(u8, f32, f32)> {
+        let mut out = Vec::new();
+        for slot in 0..MAX_TOUCH_SLOTS {
+            if self.slot_used[slot] {
+                let (x, y) = self.slot_pos[slot];
+                out.push((slot as u8, x, y));
+            }
+        }
+        out
+    }
+
+    pub fn set_game_mode(&mut self, enabled: bool, sink: &mut impl InputSink) -> Result<(), InputError> {
+        if self.game_mode == enabled {
+            return Ok(());
+        }
+        self.game_mode = enabled;
+        if !enabled {
+            self.release_all(sink)?;
+        }
+        Ok(())
     }
 
     pub fn latency_mut(&mut self) -> &mut LatencyHistogram {
@@ -199,6 +223,7 @@ impl KeymapEngine {
                 let x = self.profile.taps[idx].x;
                 let y = self.profile.taps[idx].y;
                 self.tap_slots[idx] = Some(slot);
+                self.slot_pos[slot as usize] = (x, y);
                 sink.send(TouchEvent::Down { slot, x, y })?;
                 emitted = true;
             } else if !pressed {
@@ -273,6 +298,7 @@ impl KeymapEngine {
                         d.slot = Some(slot);
                         d.last_x = target_x;
                         d.last_y = target_y;
+                        self.slot_pos[slot as usize] = (target_x, target_y);
                         sink.send(TouchEvent::Down {
                             slot,
                             x: target_x,
@@ -285,6 +311,7 @@ impl KeymapEngine {
                             let d = &mut self.dpads[idx];
                             d.last_x = target_x;
                             d.last_y = target_y;
+                            self.slot_pos[slot as usize] = (target_x, target_y);
                             sink.send(TouchEvent::Move {
                                 slot,
                                 x: target_x,
@@ -320,6 +347,7 @@ impl KeymapEngine {
                     aim.slot = Some(slot);
                     aim.cur_x = cx;
                     aim.cur_y = cy;
+                    self.slot_pos[slot as usize] = (cx, cy);
                     sink.send(TouchEvent::Down {
                         slot,
                         x: cx,
@@ -367,6 +395,7 @@ impl KeymapEngine {
                 sink.send(TouchEvent::Sync)?;
                 aim.cur_x = aim.binding.center_x;
                 aim.cur_y = aim.binding.center_y;
+                self.slot_pos[slot as usize] = (aim.cur_x, aim.cur_y);
                 sink.send(TouchEvent::Down {
                     slot,
                     x: aim.cur_x,
@@ -376,6 +405,7 @@ impl KeymapEngine {
             } else {
                 aim.cur_x = next_x.clamp(min_x, max_x);
                 aim.cur_y = next_y.clamp(min_y, max_y);
+                self.slot_pos[slot as usize] = (aim.cur_x, aim.cur_y);
                 sink.send(TouchEvent::Move {
                     slot,
                     x: aim.cur_x,
@@ -407,6 +437,7 @@ impl KeymapEngine {
                 if self.pointer_slot.is_none() {
                     let slot = self.alloc_slot()?;
                     self.pointer_slot = Some(slot);
+                    self.slot_pos[slot as usize] = (cx, cy);
                     sink.send(TouchEvent::Down { slot, x: cx, y: cy })?;
                     sink.send(TouchEvent::Sync)?;
                 }
@@ -420,6 +451,7 @@ impl KeymapEngine {
             }
             None => {
                 if let Some(slot) = self.pointer_slot {
+                    self.slot_pos[slot as usize] = (cx, cy);
                     sink.send(TouchEvent::Move { slot, x: cx, y: cy })?;
                     sink.send(TouchEvent::Sync)?;
                 }
