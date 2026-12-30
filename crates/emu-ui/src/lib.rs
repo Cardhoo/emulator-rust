@@ -13,6 +13,11 @@ pub struct OverlayStats {
     pub present_mode: String,
     pub source_name: String,
     pub dropped_frames: u64,
+    pub rss_mb: Option<f32>,
+    pub target_fps: u32,
+    pub game_mode: bool,
+    pub pinned_cores: Option<String>,
+    pub show_overlay: bool,
 }
 
 impl Default for OverlayStats {
@@ -29,28 +34,51 @@ impl Default for OverlayStats {
             present_mode: "unknown".to_owned(),
             source_name: "none".to_owned(),
             dropped_frames: 0,
+            rss_mb: None,
+            target_fps: 120,
+            game_mode: true,
+            pinned_cores: None,
+            show_overlay: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ControlActions {
+    pub toggle_overlay: bool,
+    pub toggle_game_mode: bool,
+    pub request_quit: bool,
+    pub new_target_fps: Option<u32>,
 }
 
 pub fn draw_perf_overlay(ctx: &Context, stats: &OverlayStats) {
     let panel = Frame::none()
         .fill(Color32::from_rgba_unmultiplied(12, 16, 22, 200))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(110, 160, 220, 90)))
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(110, 160, 220, 90),
+        ))
         .rounding(Rounding::same(6.0_f32))
         .inner_margin(Margin::symmetric(10.0_f32, 7.0_f32));
 
     egui::Area::new(egui::Id::new("perf_overlay"))
-        .anchor(Align2::LEFT_TOP, [10.0, 10.0])
+        .anchor(Align2::LEFT_TOP, [10.0_f32, 10.0_f32])
         .interactable(false)
         .show(ctx, |ui| {
             panel.show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().item_spacing.y = 2.0_f32;
+                let rss_text = stats
+                    .rss_mb
+                    .map(|m| format!("  RSS {m:.1} MiB"))
+                    .unwrap_or_default();
                 ui.label(
-                    RichText::new(format!("{:.1} FPS  ({:.2} ms)", stats.fps, stats.frame_time_ms))
-                        .monospace()
-                        .strong()
-                        .color(Color32::from_rgb(130, 240, 170)),
+                    RichText::new(format!(
+                        "{:.1} FPS  ({:.2} ms){rss_text}",
+                        stats.fps, stats.frame_time_ms
+                    ))
+                    .monospace()
+                    .strong()
+                    .color(Color32::from_rgb(130, 240, 170)),
                 );
                 ui.label(
                     RichText::new(format!(
@@ -58,7 +86,7 @@ pub fn draw_perf_overlay(ctx: &Context, stats: &OverlayStats) {
                         stats.p95_ms, stats.p99_ms, stats.dropped_frames
                     ))
                     .monospace()
-                    .size(11.0)
+                    .size(11.0_f32)
                     .color(Color32::from_rgb(220, 230, 242)),
                 );
                 ui.label(
@@ -67,20 +95,115 @@ pub fn draw_perf_overlay(ctx: &Context, stats: &OverlayStats) {
                         stats.frame_width, stats.frame_height, stats.present_mode, stats.source_name
                     ))
                     .monospace()
-                    .size(11.0)
+                    .size(11.0_f32)
                     .color(Color32::from_rgb(185, 198, 214)),
                 );
                 ui.label(
                     RichText::new(format!("{} | {}", stats.backend_name, stats.adapter_name))
                         .monospace()
-                        .size(10.5)
+                        .size(10.5_f32)
                         .color(Color32::from_rgb(155, 170, 190)),
                 );
                 ui.label(
-                    RichText::new("F1: toggle overlay  Esc: quit")
-                        .size(10.0)
+                    RichText::new("F1: overlay  F2: mode  F4: panel  Esc: quit")
+                        .size(10.0_f32)
                         .color(Color32::from_rgb(125, 140, 160)),
                 );
             });
         });
+}
+
+pub fn draw_control_sidebar(ctx: &Context, stats: &OverlayStats) -> ControlActions {
+    let mut actions = ControlActions::default();
+
+    let panel_frame = Frame::none()
+        .fill(Color32::from_rgba_unmultiplied(15, 20, 28, 230))
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(90, 120, 160, 90),
+        ))
+        .inner_margin(Margin::symmetric(12.0_f32, 10.0_f32));
+
+    egui::SidePanel::right("control_sidebar")
+        .resizable(false)
+        .default_width(210.0_f32)
+        .frame(panel_frame)
+        .show(ctx, |ui| {
+            ui.heading(
+                RichText::new("emulator-rust")
+                    .size(15.0_f32)
+                    .color(Color32::from_rgb(225, 235, 248)),
+            );
+            ui.separator();
+
+            ui.label(RichText::new("Runtime").strong().size(12.0_f32));
+            ui.monospace(format!("GPU: {}", stats.backend_name));
+            ui.monospace(format!("Mode: {}", stats.present_mode));
+            if let Some(rss) = stats.rss_mb {
+                ui.monospace(format!("Host RSS: {rss:.1} MiB"));
+            }
+            if let Some(cores) = &stats.pinned_cores {
+                ui.monospace(format!("CPU Pin: {cores}"));
+            }
+            ui.monospace(format!(
+                "Input: {}",
+                if stats.game_mode { "Game" } else { "Cursor" }
+            ));
+
+            ui.add_space(8.0_f32);
+            ui.separator();
+            ui.label(RichText::new("Target FPS").strong().size(12.0_f32));
+            ui.horizontal_wrapped(|ui| {
+                for preset in [60u32, 90, 120, 144, 240] {
+                    let selected = stats.target_fps == preset;
+                    if ui.selectable_label(selected, format!("{preset}")).clicked() && !selected {
+                        actions.new_target_fps = Some(preset);
+                    }
+                }
+            });
+
+            ui.add_space(8.0_f32);
+            ui.separator();
+            ui.label(RichText::new("Controls").strong().size(12.0_f32));
+            let overlay_label = if stats.show_overlay {
+                "Hide Overlay (F1)"
+            } else {
+                "Show Overlay (F1)"
+            };
+            if ui.button(overlay_label).clicked() {
+                actions.toggle_overlay = true;
+            }
+            let mode_label = if stats.game_mode {
+                "Switch to Cursor (F2)"
+            } else {
+                "Switch to Game (F2)"
+            };
+            if ui.button(mode_label).clicked() {
+                actions.toggle_game_mode = true;
+            }
+
+            ui.add_space(12.0_f32);
+            if ui
+                .button(RichText::new("Quit (Esc)").color(Color32::from_rgb(255, 130, 130)))
+                .clicked()
+            {
+                actions.request_quit = true;
+            }
+        });
+
+    actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_clean_and_sensible() {
+        let stats = OverlayStats::default();
+        assert!(stats.show_overlay);
+        assert!(stats.game_mode);
+        let actions = ControlActions::default();
+        assert!(!actions.toggle_overlay && !actions.request_quit);
+    }
 }

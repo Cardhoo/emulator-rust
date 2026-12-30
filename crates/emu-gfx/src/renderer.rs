@@ -95,7 +95,7 @@ impl GpuPresenter {
         let height = size.height.max(1);
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::PRIMARY,
+            backends: wgpu::util::backend_bits_from_env().unwrap_or(wgpu::Backends::PRIMARY),
             ..Default::default()
         });
 

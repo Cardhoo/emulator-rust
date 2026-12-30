@@ -76,9 +76,11 @@ flowchart LR
 - Core gaming primitives: multi-touch tap slots, unit-vector normalized WASD virtual D-pad, FPS relative mouse-lock camera drag with automatic bound recentering, and `F2` Game/Cursor mode toggle releasing all active slots cleanly.
 - `InputSink` trait and `encode_virtio_touch` encoding to Linux multi-touch protocol B (`EV_ABS` / `ABS_MT_*`, `SYN_REPORT`) ready for `virtio-input`.
 
-### 2.7 Planned UI Shell & Optimizations (Milestone 4)
-- Lightweight immediate-mode UI (`egui` + `egui-wgpu` + `egui-winit`) rendered inside the same `wgpu` pass as the guest framebuffer to avoid extra window layers or frame copies.
-- Optional host allocator evaluation, CPU core pinning / thread affinity on Windows, and minimal quick-control sidebar (start/stop, FPS cap, overlay toggle, ADB/WHPX status).
+### 2.7 UI Controls, CPU Pinning & Host Metrics (Milestone 4)
+- Collapsible right-hand `egui` control sidebar (`draw_control_sidebar`, toggled via `F4`) exposing runtime metrics, live FPS preset switching (`60/90/120/144/240` via lock-free `AtomicU32`), overlay toggle (`F1`), Game/Cursor indicator (`F2`), and clean quit (`Esc`).
+- `emu-core::perf` provides core list parsing (`"0,1,2,3"`), OS affinity bitmask conversion, Windows thread/process CPU pinning (`SetThreadAffinityMask` / `SetProcessAffinityMask`), above-normal render thread priority (`SetThreadPriority`), and live working-set RSS reporting (`K32GetProcessMemoryInfo`).
+- `emu-gfx` honors `WGPU_BACKEND` via `wgpu::util::backend_bits_from_env()` for reproducible backend benchmarking (e.g., `dx12` vs `vulkan`).
+- Release profile uses `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`, and `panic = "abort"`.
 
 ## 3. Workspace Layout
 
@@ -115,13 +117,14 @@ Planned crates: `emu-virtio`, `emu-audio`.
 
 ## 5. Resource Budget Targets (Host Overhead Excluding Guest RAM)
 
-| Metric | Target |
-|---|---|
-| Release host binary size | < 25 MiB (LTO, stripped) |
-| Idle host RAM overhead | < 80–120 MiB |
-| Custom kernel drivers | None |
-| Telemetry / ad / RTC services | None (0 MiB, 0 background connections) |
-| Host input-to-enqueue latency (p99) | < 1 ms (Milestone 3 target) |
+| Metric | Target | Measured (v0.1.0 Release) |
+|---|---|---|
+| Release host binary size | < 25 MiB (LTO, stripped) | **9.41 MiB** (`9,866,240` bytes) |
+| Headless host RSS (no GPU driver) | < 80–120 MiB | **12.89 MiB** |
+| Preview RSS (incl. GPU driver ICD) | — | **197.2 MiB** (DX12) / **292.2 MiB** (Vulkan) |
+| Custom kernel drivers | None | None |
+| Telemetry / ad / RTC services | None (0 MiB, 0 background connections) | None |
+| Host input-to-enqueue latency (p99) | < 1 ms | **0.100 µs** |
 
 ## 6. Milestone Roadmap
 

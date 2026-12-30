@@ -1,12 +1,14 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use emu_adb::AdbClient;
-use emu_core::{HypervisorBackendKind, InstanceConfig};
+use emu_core::{
+    apply_process_affinity, parse_core_list, process_rss_mb, HypervisorBackendKind, InstanceConfig,
+};
 use emu_gfx::{
     run_preview_window, spawn_adb_screencap_source, spawn_raw_tcp_source, spawn_synthetic_source,
     FrameRingBuffer, PresentModePref, PreviewConfig,
@@ -71,7 +73,12 @@ enum Command {
     },
 
     /// Launch a configured AOSP x86_64 guest instance
-    Run { path: PathBuf },
+    Run {
+        path: PathBuf,
+        /// Optional comma-separated logical CPU cores to pin (e.g. "0,1,2,3")
+        #[arg(long)]
+        pin_cores: Option<String>,
+    },
 
     /// Open the low-latency wgpu framebuffer preview window
     Preview {
@@ -95,6 +102,18 @@ enum Command {
 
         #[arg(long)]
         no_overlay: bool,
+
+        /// Show the minimal right-hand control sidebar (toggleable via F4)
+        #[arg(long)]
+        sidebar: bool,
+
+        /// Optional comma-separated logical CPU cores to pin (e.g. "0,1")
+        #[arg(long)]
+        pin_cores: Option<String>,
+
+        /// Boost render thread priority above normal for smoother pacing
+        #[arg(long)]
+        high_priority: bool,
 
         #[arg(long)]
         max_frames: Option<u64>,
@@ -199,7 +218,12 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 cfg.adb_port
             );
         }
-        Command::Run { path } => run_async(async move {
+        Command::Run { path, pin_cores } => run_async(async move {
+            if let Some(spec) = pin_cores {
+                let cores = parse_core_list(&spec)?;
+                let mask = apply_process_affinity(&cores)?;
+                info!(cores = ?cores, mask = format!("0x{mask:X}"), "process CPU affinity applied");
+            }
             let cfg = InstanceConfig::from_toml_file(&path)?;
             if cfg.hypervisor.backend != HypervisorBackendKind::Qemu {
                 return Err(
@@ -233,8 +257,16 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             fps,
             present_mode,
             no_overlay,
+            sidebar,
+            pin_cores,
+            high_priority,
             max_frames,
         } => {
+            let parsed_cores = match pin_cores {
+                Some(spec) => Some(parse_core_list(&spec)?),
+                None => None,
+            };
+            let target_fps = Arc::new(AtomicU32::new(fps.clamp(1, 240)));
             let ring = FrameRingBuffer::new(3);
             let stop = Arc::new(AtomicBool::new(false));
             let (source_label, worker) = match source {
@@ -243,7 +275,7 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     spawn_synthetic_source(
                         width,
                         height,
-                        fps,
+                        Arc::clone(&target_fps),
                         ring.clone(),
                         Arc::clone(&stop),
                     ),
@@ -264,8 +296,12 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 height,
                 present_mode: present_mode.into(),
                 show_overlay: !no_overlay,
+                show_sidebar: sidebar,
                 source_label,
                 max_frames,
+                target_fps,
+                pin_cores: parsed_cores,
+                high_priority,
             };
 
             let res = run_preview_window(preview_cfg, ring, Arc::clone(&stop));
@@ -363,6 +399,9 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("Dispatch p95:     {:.3} us", lat.percentile_us(95.0));
             println!("Dispatch p99:     {:.3} us", lat.percentile_us(99.0));
             println!("Dispatch max:     {:.3} us", lat.max_us());
+            if let Some(rss) = process_rss_mb() {
+                println!("Host RSS:         {rss:.2} MiB");
+            }
         }
     }
     Ok(())

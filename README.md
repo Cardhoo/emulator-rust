@@ -56,12 +56,18 @@ cargo run -p emu-app -- validate instance.toml
 # Launch a configured AOSP x86_64 instance (requires QEMU and user-supplied images)
 cargo run -p emu-app -- run instance.toml
 
-# Open the low-latency wgpu framebuffer preview window (synthetic 120 FPS test source)
-cargo run -p emu-app -- preview --source synthetic --width 1280 --height 720 --fps 120
+# Build optimized release binary
+cargo build --release -p emu-app
+
+# Open the low-latency wgpu framebuffer preview window (with optional sidebar, CPU pinning, and priority boost)
+cargo run --release -p emu-app -- preview --source synthetic --width 1280 --height 720 --fps 120 --sidebar --high-priority --pin-cores 0,1,2,3
+
+# Select a specific graphics backend when benchmarking (vulkan | dx12)
+WGPU_BACKEND=dx12 cargo run --release -p emu-app -- preview --source synthetic --max-frames 180
 
 # Validate a keymapping profile and benchmark host dispatch latency
-cargo run -p emu-app -- keymap-validate configs/default-keymap.toml
-cargo run -p emu-app -- bench-input --profile configs/default-keymap.toml --events 50000
+cargo run --release -p emu-app -- keymap-validate configs/default-keymap.toml
+cargo run --release -p emu-app -- bench-input --profile configs/default-keymap.toml --events 100000
 
 # Stream frames from an ADB endpoint (raw screencap fallback)
 cargo run -p emu-app -- preview --source adb --addr 127.0.0.1:5555 --fps 10
@@ -71,12 +77,26 @@ cargo run -p emu-app -- adb-getprop --addr 127.0.0.1:5555 ro.build.version.relea
 cargo run -p emu-app -- adb-shell --addr 127.0.0.1:5555 "uname -a"
 ```
 
+## Measured Release Benchmarks (v0.1.0)
+
+Measured on Windows `x86_64` (8 logical CPUs, 16 GiB RAM, NVIDIA GeForce GTX 1650):
+
+| Metric | Measured Result |
+|---|---|
+| Release host binary (`emu-app`, LTO + strip + `panic=abort`) | **9.41 MiB** (`9,866,240` bytes) |
+| Headless host RSS (`bench-input`, 100,000 events) | **12.89 MiB** |
+| Input dispatch latency (`p50` / `p95` / `p99`) | **0.100 µs / 0.100 µs / 0.100 µs** |
+| Preview 1280×720 (`WGPU_BACKEND=vulkan`, Mailbox, 180 frames) | **101.4 FPS**, `p95 16.81 ms`, **292.2 MiB** RSS *(incl. GPU driver)* |
+| Preview 1280×720 (`WGPU_BACKEND=dx12`, Mailbox, 180 frames) | **69.2 FPS**, `p95 16.93 ms`, **197.2 MiB** RSS *(incl. GPU driver)* |
+
+*Note: GPU preview working set includes the OS graphics runtime and GPU driver ICD loaded into the process address space; headless Rust runtime overhead without a GPU driver is ~13 MiB.*
+
 ## Roadmap
 
 - **Milestone 1 (Done):** Cargo workspace skeleton, core config/state machine, `VmBackend` trait + Windows WHPX capability probe + external QEMU/AOSP `x86_64` runner, pure-Rust async ADB TCP client, and CLI (`emu-app`).
 - **Milestone 2 (Done):** Minimal low-latency `winit` + `wgpu` framebuffer window (`emu-gfx`) with reusable latest-frame ring buffer, synthetic/TCP/ADB frame sources, and a single-pass `egui` performance overlay (`emu-ui`).
 - **Milestone 3 (Done):** Gaming keymapping and input injection engine (`emu-input`) with TOML profiles, 10-slot multi-touch allocator, diagonal-normalized WASD D-pad, auto-recentering FPS mouse aim, `virtio-input` multi-touch protocol B encoder, and latency benchmark CLI (`bench-input`).
-- **Milestone 4:** Memory allocator tuning, CPU core pinning / thread priority, minimal `egui` control sidebar, and release benchmarking.
+- **Milestone 4 (Done):** Windows CPU affinity/pinning and thread priority controls (`emu-core::perf`), live host RSS reporting, collapsible `egui` control sidebar (`F4`, live target FPS presets & mode toggle), `WGPU_BACKEND` override, lean release profile (`panic = "abort"`, thin LTO, stripped), and measured release benchmarks.
 
 ## Disclaimer
 

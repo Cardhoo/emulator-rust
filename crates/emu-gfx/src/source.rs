@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -226,18 +226,18 @@ impl SyntheticFrameGenerator {
 pub fn spawn_synthetic_source(
     width: u32,
     height: u32,
-    target_fps: u32,
+    target_fps: Arc<AtomicU32>,
     ring: FrameRingBuffer,
     stop: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
-    let fps = target_fps.clamp(1, 240);
-    let interval = Duration::from_secs_f64(1.0 / fps as f64);
     thread::Builder::new()
         .name("emu-synthetic-src".to_owned())
         .spawn(move || {
             let mut gen = SyntheticFrameGenerator::new(width, height);
             let mut next_tick = Instant::now();
             while !stop.load(Ordering::Relaxed) {
+                let fps = target_fps.load(Ordering::Relaxed).clamp(1, 240);
+                let interval = Duration::from_secs_f64(1.0 / fps as f64);
                 let frame = gen.next_frame(&ring);
                 ring.publish(frame);
                 next_tick += interval;

@@ -12,3 +12,10 @@ description = "Core configuration, lifecycle state machine, errors, and metrics 
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
