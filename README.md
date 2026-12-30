@@ -25,10 +25,9 @@ crates/
 ├── emu-gfx/    # Low-latency winit + wgpu framebuffer presenter & frame ring buffer
 ├── emu-input/  # Gaming keymapping engine, multi-touch slots & virtio-input encoder
 ├── emu-virtio/ # VirtIO 1.2 input event wire codec, bounded queue & EIN1 TCP sink
-└── emu-app/    # Minimal CLI entry point (probe, validate, run, preview, bench-input, adb)
+├── emu-audio/  # Low-latency PCM ring buffer, EAU1 TCP stream & cpal host output
+└── emu-app/    # Minimal CLI entry point (probe, validate, run, preview, bench-input, audio, adb)
 ```
-
-Planned crates for upcoming milestones: `emu-audio` (`cpal`).
 
 ## Prerequisites
 
@@ -67,6 +66,10 @@ cargo run --release -p emu-app -- preview --source synthetic --keymap configs/de
 # Select a specific graphics backend when benchmarking (vulkan | dx12)
 WGPU_BACKEND=dx12 cargo run --release -p emu-app -- preview --source synthetic --max-frames 180
 
+# List host audio output devices and run a short tone test
+cargo run --release -p emu-app -- audio-devices
+cargo run --release -p emu-app -- audio-test --freq 440 --seconds 1 --volume 20
+
 # Validate a keymapping profile and benchmark host dispatch latency
 cargo run --release -p emu-app -- keymap-validate configs/default-keymap.toml
 cargo run --release -p emu-app -- bench-input --profile configs/default-keymap.toml --events 100000
@@ -85,7 +88,7 @@ Measured on Windows `x86_64` (8 logical CPUs, 16 GiB RAM, NVIDIA GeForce GTX 165
 
 | Metric | Measured Result |
 |---|---|
-| Release host binary (`emu-app`, LTO + strip + `panic=abort`) | **9.41 MiB** (`9,866,240` bytes) |
+| Release host binary (`emu-app`, LTO + strip + `panic=abort`) | **9.56 MiB** (`10,021,376` bytes) |
 | Headless host RSS (`bench-input`, 100,000 events) | **12.89 MiB** |
 | Input dispatch latency (`p50` / `p95` / `p99`) | **0.100 µs / 0.100 µs / 0.100 µs** |
 | Preview 1280×720 (`WGPU_BACKEND=vulkan`, Mailbox, 180 frames) | **101.4 FPS**, `p95 16.81 ms`, **292.2 MiB** RSS *(incl. GPU driver)* |
@@ -100,6 +103,7 @@ Measured on Windows `x86_64` (8 logical CPUs, 16 GiB RAM, NVIDIA GeForce GTX 165
 - **Milestone 3 (Done):** Gaming keymapping and input injection engine (`emu-input`) with TOML profiles, 10-slot multi-touch allocator, diagonal-normalized WASD D-pad, auto-recentering FPS mouse aim, `virtio-input` multi-touch protocol B encoder, and latency benchmark CLI (`bench-input`).
 - **Milestone 4 (Done):** Windows CPU affinity/pinning and thread priority controls (`emu-core::perf`), live host RSS reporting, collapsible `egui` control sidebar (`F4`, live target FPS presets & mode toggle), `WGPU_BACKEND` override, lean release profile (`panic = "abort"`, thin LTO, stripped), and measured release benchmarks.
 - **Milestone 5 (Done):** VirtIO 1.2 input wire codec, bounded event queue, and non-blocking `EIN1` TCP sink (`emu-virtio`); live `winit` keyboard/mouse bridge with letterboxed viewport normalization, `KeymapEngine` integration, and translucent multi-touch indicators inside `emu-gfx` / `emu-ui`.
+- **Milestone 6 (Done):** Low-latency PCM audio subsystem (`emu-audio`) with lock-free mute/volume controls, non-blocking `try_lock` ring buffer, `EAU1` TCP audio framing, `cpal` host output, and CLI commands (`audio-devices`, `audio-test`).
 
 ## Disclaimer
 

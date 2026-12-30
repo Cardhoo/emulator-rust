@@ -87,6 +87,12 @@ flowchart LR
 - Non-blocking `TcpVirtioInputSink` streaming framed `EIN1` batches on a dedicated writer thread so network backpressure never stalls frame pacing.
 - `emu-gfx::input_bridge` maps `winit` keys, buttons, raw mouse deltas, and letterboxed pointer coordinates directly into `KeymapEngine`, with translucent touch-point indicators rendered inside the same `wgpu` pass.
 
+### 2.9 Low-Latency Audio Subsystem (`emu-audio`, Milestone 6)
+- Lock-free `AudioControl` (atomic mute and `0..=200%` volume gain) readable directly from real-time audio callbacks.
+- Bounded interleaved PCM `AudioRingBuffer` (`try_lock()` consumer prevents OS audio thread blocking and zero-fills silence on underrun).
+- Compact 16-byte `EAU1` TCP PCM stream decoder (`i16` / `f32`) matching `EFR1` (video) and `EIN1` (input).
+- Cross-platform host output via `cpal` supporting `F32`, `I16`, and `U16` device formats.
+
 ## 3. Workspace Layout
 
 ```text
@@ -106,10 +112,9 @@ emulator-rust/
     ├── emu-gfx/                # Low-latency winit + wgpu presenter & frame ring buffer
     ├── emu-input/              # Gaming keymapping engine & virtio-input encoder
     ├── emu-virtio/             # VirtIO 1.2 input wire codec, queue & EIN1 TCP sink
+    ├── emu-audio/              # Low-latency PCM ring buffer, EAU1 stream & cpal output
     └── emu-app/                # Lean CLI entry point
 ```
-
-Planned crates: `emu-audio`.
 
 ## 4. Clean-Room & Legal Boundaries
 
@@ -125,7 +130,7 @@ Planned crates: `emu-audio`.
 
 | Metric | Target | Measured (v0.1.0 Release) |
 |---|---|---|
-| Release host binary size | < 25 MiB (LTO, stripped) | **9.41 MiB** (`9,866,240` bytes) |
+| Release host binary size | < 25 MiB (LTO, stripped) | **9.56 MiB** (`10,021,376` bytes) |
 | Headless host RSS (no GPU driver) | < 80–120 MiB | **12.89 MiB** |
 | Preview RSS (incl. GPU driver ICD) | — | **197.2 MiB** (DX12) / **292.2 MiB** (Vulkan) |
 | Custom kernel drivers | None | None |

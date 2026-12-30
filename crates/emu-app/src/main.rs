@@ -6,6 +6,10 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use emu_adb::AdbClient;
+use emu_audio::{
+    list_output_devices, spawn_test_tone_source, AudioControl, AudioOutput, AudioRingBuffer,
+    PcmFormat,
+};
 use emu_core::{
     apply_process_affinity, parse_core_list, process_rss_mb, HypervisorBackendKind, InstanceConfig,
 };
@@ -159,6 +163,21 @@ enum Command {
 
         #[arg(long, default_value_t = 50_000)]
         events: usize,
+    },
+
+    /// List available host audio output devices
+    AudioDevices,
+
+    /// Play a short low-volume sine wave through the host audio ring buffer
+    AudioTest {
+        #[arg(long, default_value_t = 440.0)]
+        freq: f32,
+
+        #[arg(long, default_value_t = 1)]
+        seconds: u64,
+
+        #[arg(long, default_value_t = 20)]
+        volume: u32,
     },
 }
 
@@ -421,6 +440,37 @@ fn dispatch(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(rss) = process_rss_mb() {
                 println!("Host RSS:         {rss:.2} MiB");
             }
+        }
+        Command::AudioDevices => {
+            let devices = list_output_devices();
+            if devices.is_empty() {
+                println!("No audio output devices found.");
+            } else {
+                for (i, name) in devices.iter().enumerate() {
+                    println!("{}: {name}", i + 1);
+                }
+            }
+        }
+        Command::AudioTest {
+            freq,
+            seconds,
+            volume,
+        } => {
+            let format = PcmFormat::default();
+            let ring = AudioRingBuffer::for_latency_ms(format, 40);
+            let control = AudioControl::new(volume, false);
+            let output = AudioOutput::open_default(ring.clone(), control)?;
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker = spawn_test_tone_source(freq, output.format, ring.clone(), Arc::clone(&stop));
+
+            std::thread::sleep(std::time::Duration::from_secs(seconds.max(1)));
+            stop.store(true, Ordering::Relaxed);
+            let _ = worker.join();
+            let (underruns, overruns) = ring.stats();
+            println!(
+                "Played {:.1} Hz on '{}' ({} Hz, {} ch) — underruns={underruns}, overruns={overruns}",
+                freq, output.device_name, output.format.sample_rate, output.format.channels
+            );
         }
     }
     Ok(())
