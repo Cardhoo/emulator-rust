@@ -33,6 +33,7 @@ Cargo.lock
 *.bak-*
 instances/
 cache/
+*.local.toml
 
 # OS files
 .DS_Store

@@ -106,8 +106,10 @@ impl AdbPacket {
             reader.read_exact(&mut data).await?;
         }
 
+        // ADB protocol 0x0100_0001 (A_VERSION_SKIP_CHECKSUM) permits peers to send 0
+        // in the checksum field to avoid redundant payload hashing over loopback/USB.
         let computed = payload_checksum(&data);
-        if computed != checksum {
+        if checksum != 0 && computed != checksum {
             return Err(AdbError::Protocol(format!(
                 "checksum mismatch: expected 0x{checksum:08X}, got 0x{computed:08X}"
             )));
@@ -163,6 +165,18 @@ mod tests {
         let mut cursor = Cursor::new(encoded);
         let err = AdbPacket::read_from(&mut cursor).await.unwrap_err();
         assert!(matches!(err, AdbError::Protocol(_)));
+    }
+
+    #[tokio::test]
+    async fn accepts_zero_checksum_for_skip_checksum_peers() {
+        let mut encoded = AdbPacket::wrte(1, 2, b"android-17".to_vec())
+            .encode()
+            .unwrap();
+        encoded[16..20].copy_from_slice(&0u32.to_le_bytes());
+
+        let mut cursor = Cursor::new(encoded);
+        let decoded = AdbPacket::read_from(&mut cursor).await.unwrap();
+        assert_eq!(decoded.data, b"android-17");
     }
 
     #[tokio::test]
